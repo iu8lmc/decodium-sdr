@@ -16,6 +16,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  decoder-sanitizers:
+    name: Decoder sanitizers (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: APRS, AIS, POCSAG and ACARS A/B with ASan and UBSan
+        env:
+          DSDR_TEST_SILENT_AUDIO: '1'
+          CXX: clang++
+        run: sh scripts/test-decoder-sanitizers.sh
+
   # ── Regole architetturali verificabili meccanicamente ─────────────────────
   # Girano per prime e in pochi secondi: se il seam è stato violato non ha
   # senso spendere venti minuti di build su tre piattaforme.
@@ -78,7 +89,7 @@ jobs:
           - name: Linux (x86-64)
             os: ubuntu-24.04
           - name: macOS (Apple Silicon)
-            os: macos-14
+            os: macos-15
           - name: Windows (MSYS2 / MinGW)
             os: windows-latest
 
@@ -114,7 +125,7 @@ jobs:
           cache: true
 
       - name: Dipendenze (macOS)
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-15'
         shell: bash
         run: |
           brew update
@@ -126,6 +137,7 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
+          path-type: inherit
           update: true
           install: >-
             mingw-w64-x86_64-toolchain
@@ -138,7 +150,6 @@ jobs:
             mingw-w64-x86_64-qt6-shadertools
             mingw-w64-x86_64-qt6-tools
             mingw-w64-x86_64-fftw
-            mingw-w64-x86_64-soapysdr
 
       # Il motore della riduzione di rumore neurale. Il sorgente non sta nel
       # repository — è di Xiph, e un sorgente altrui versionato è un sorgente
@@ -195,9 +206,13 @@ jobs:
       # ── Build ───────────────────────────────────────────────────────────
       - name: Configura
         run: |
+          SOAPY_BACKEND_ARG=""
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            SOAPY_BACKEND_ARG="-DDSDR_BACKEND_SOAPY=OFF"
+          fi
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DDSDR_WARNINGS_AS_ERRORS=ON
+            -DDSDR_WARNINGS_AS_ERRORS=ON -DDSDR_BUNDLE_SOAPY=OFF $SOAPY_BACKEND_ARG
 
       - name: Compila
         run: cmake --build build
@@ -208,8 +223,43 @@ jobs:
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
-          QSG_RHI_BACKEND: null
-        run: ctest --test-dir build --output-on-failure --timeout 180
+          QSG_RHI_BACKEND: 'null'
+          DSDR_TEST_SILENT_AUDIO: '1'
+        # Several integration tests use the same local rigctl port.
+        run: ctest --test-dir build --output-on-failure --timeout 180 -j1
+
+      # Keep the optional VDL2 build separate from the default configuration.
+      # MSYS2 uses the GNU ABI, so its Rust library must use the matching target.
+      - name: Rust per VDL2 sperimentale
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-gnu' || '' }}
+
+      - name: Configura VDL2 sperimentale
+        run: |
+          VDL2_RUST_TARGET=""
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            VDL2_RUST_TARGET="-DDSDR_VDL2_RUST_TARGET=x86_64-pc-windows-gnu -DDSDR_BACKEND_SOAPY=OFF"
+          fi
+          cmake -S . -B build-vdl2 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DDSDR_BUNDLE_SOAPY=OFF \
+            -DDSDR_BUILD_VDL2_PROTOCOL_EXPERIMENT=ON \
+            $VDL2_RUST_TARGET
+
+      - name: Compila VDL2 sperimentale
+        run: >-
+          cmake --build build-vdl2 --parallel 2 --target dsdr_app
+          tst_vdl2_protocol_abi tst_vdl2_frame_adapter tst_vdl2_burst_adapter
+          tst_vdl2_message_model tst_vdl2_shutdown tst_vdl2_lifecycle
+          tst_vdl2_session_binding tst_vdl2_app_manager tst_vdl2_main_qml
+
+      - name: Test VDL2 sperimentale
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          DSDR_TEST_SILENT_AUDIO: '1'
+        run: ctest --test-dir build-vdl2 --output-on-failure --timeout 180 -j1 -R '^tst_vdl2_'
 
       - name: Diagnostica in caso di fallimento
         if: failure()

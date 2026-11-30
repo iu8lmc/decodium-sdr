@@ -37,7 +37,7 @@ jobs:
             arch: aarch64
             artifact: decodium-sdr-linux-aarch64.AppImage
           - name: macOS DMG (Apple Silicon)
-            os: macos-14
+            os: macos-15
             platform: macos
             arch: arm64
             artifact: decodium-sdr-macos-arm64.dmg
@@ -113,15 +113,25 @@ jobs:
         shell: bash
         run: |
           brew update
-          brew install qt@6 fftw ninja soapysdr soapyrtlsdr soapyhackrf hamlib
-          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6)" >> "$GITHUB_ENV"
-          echo "$(brew --prefix qt@6)/bin" >> "$GITHUB_PATH"
+          brew install fftw ninja soapysdr soapyrtlsdr soapyhackrf hamlib
+          brew_prefix="$(brew --prefix)"
+          echo "$brew_prefix/bin" >> "$GITHUB_PATH"
+          echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:+${CMAKE_PREFIX_PATH};}$brew_prefix" >> "$GITHUB_ENV"
+
+      - name: Qt 6.8 (macOS)
+        if: matrix.platform == 'macos'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          modules: 'qtmultimedia qtserialport qtshadertools'
+          cache: true
 
       - name: Dipendenze (Windows/MSYS2)
         if: matrix.platform == 'windows'
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
+          path-type: inherit
           update: true
           install: >-
             mingw-w64-x86_64-toolchain
@@ -134,9 +144,6 @@ jobs:
             mingw-w64-x86_64-qt6-shadertools
             mingw-w64-x86_64-qt6-tools
             mingw-w64-x86_64-fftw
-            mingw-w64-x86_64-soapysdr
-            mingw-w64-x86_64-soapyrtlsdr
-            mingw-w64-x86_64-soapyhackrf
             mingw-w64-x86_64-nsis
             unzip
             zip
@@ -267,22 +274,36 @@ jobs:
           echo "RNNoise pronto: $(git rev-parse --short HEAD), modello verificato"
 
       # ── Build e installazione ───────────────────────────────────────────
+      - name: Rust per VDL2 sperimentale
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'windows' && 'x86_64-pc-windows-gnu' || '' }}
+
       - name: Compila
         run: |
           QT_DEPLOY_ARG=""
           HAMLIB_RIGCTLD_ARG=""
+          VDL2_RUST_TARGET=""
+          EXTRA_CMAKE_ARGS=()
           if [ "${{ matrix.platform }}" = "macos" ]; then
             # Qt 6.11/macdeployqt has a broken CMake-generated QML plugin
             # symlink path on this runner; deploy the finished app explicitly.
             QT_DEPLOY_ARG="-DDSDR_QT_CMAKE_DEPLOY=OFF"
+            EXTRA_CMAKE_ARGS+=("-DDSDR_SOAPY_MODULE_PATHS=$(brew --prefix soapyrtlsdr)/lib/SoapySDR/modules0.9;$(brew --prefix soapyhackrf)/lib/SoapySDR/modules0.9;$(brew --prefix soapyrtlsdr)/lib/SoapySDR/modules0.8;$(brew --prefix soapyhackrf)/lib/SoapySDR/modules0.8")
           fi
           if [ "${{ matrix.platform }}" = "windows" ]; then
+            VDL2_RUST_TARGET="-DDSDR_VDL2_RUST_TARGET=x86_64-pc-windows-gnu"
             # Il runtime Hamlib include DLL che non devono precedere quelle
             # della toolchain MSYS2 nel PATH. Lo consegniamo a CMake con un
             # parametro dedicato, dopo aver convertito il percorso in forma
             # Windows per il binario CMake nativo.
             HAMLIB_RIGCTLD="$(cygpath -m "$PWD/third_party/hamlib-w64-4.7.2/bin/rigctld.exe")"
             HAMLIB_RIGCTLD_ARG="-DDSDR_RIGCTLD_BIN=$HAMLIB_RIGCTLD"
+            # MSYS2 non distribuisce più SoapySDR e i suoi moduli per
+            # MINGW64. Il pacchetto Windows resta utile con i backend nativi
+            # e CAT, ma non deve pretendere una capability che il runner non
+            # può compilare o distribuire.
+            SOAPY_BACKEND_ARG="-DDSDR_BACKEND_SOAPY=OFF -DDSDR_BUNDLE_SOAPY=OFF"
           fi
           # `DSDR_STRICT_BACKENDS`: qui si costruisce per altri, e un backend
           # che si spegne perché manca una dipendenza deve fermare la
@@ -290,15 +311,17 @@ jobs:
           # nessuna radio tradizionale — perché la riga che lo diceva era una
           # fra trecento e nessuno l'ha letta.
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DDSDR_BUILD_VDL2_PROTOCOL_EXPERIMENT=ON $VDL2_RUST_TARGET \
                 -DDSDR_STRICT_BACKENDS=ON -DDSDR_BUNDLE_HAMLIB=ON \
                 -DDSDR_BUNDLE_SOAPY=ON \
                 -DDSDR_SOAPY_BUNDLE_MODULES="librtlsdrSupport;libHackRFSupport" \
-                $QT_DEPLOY_ARG $HAMLIB_RIGCTLD_ARG
+                $QT_DEPLOY_ARG $HAMLIB_RIGCTLD_ARG $SOAPY_BACKEND_ARG "${EXTRA_CMAKE_ARGS[@]}"
           cmake --build build
 
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
+          DSDR_TEST_SILENT_AUDIO: '1'
         run: |
           # I runner ARM non avviano un server audio: senza un sink PulseAudio
           # i test di spettro, registrazione IQ e moduli ricevono zero frame.
@@ -332,10 +355,11 @@ jobs:
             PREFIX="$(cygpath -m "$PREFIX")"
           fi
           cmake --install build --prefix "$PREFIX"
+          bash scripts/check-onair-terms.sh "$PREFIX" "${{ matrix.platform }}"
 
           if [ "${{ matrix.platform }}" = "macos" ]; then
             macdeployqt "$PREFIX/decodium-sdr.app" \
-              -qmldir="$PWD/src/app/qml" -no-codesign -always-overwrite
+              -qmldir="$PWD/src/app/qml" -always-overwrite
             cmake -DCMAKE_INSTALL_PREFIX="$PREFIX" \
               -P build/BundleMacOSSoapyModules.cmake
             cmake -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -352,6 +376,7 @@ jobs:
 
       - name: I moduli Soapy sono nel pacchetto
         shell: bash
+        if: matrix.platform != 'windows'
         run: |
           if [ "${{ matrix.platform }}" = "macos" ]; then
             bash scripts/check-soapy-package.sh staging/decodium-sdr.app \
@@ -461,8 +486,7 @@ jobs:
           cp -R "$APP" dmgroot/
           ln -s /Applications dmgroot/Applications
 
-          hdiutil create -volname "DECODIUM SDR" -srcfolder dmgroot \
-            -ov -format UDZO "${{ matrix.artifact }}"
+          bash scripts/create-macos-dmg.sh dmgroot "${{ matrix.artifact }}"
 
           # Il DMG non è firmato né notarizzato: serve un Developer ID, che è
           # un passo amministrativo, non tecnico. Fino ad allora macOS
@@ -595,4 +619,4 @@ jobs:
           draft: true
           name: ${{ github.ref_name }} «${{ env.DSDR_NAME }}»
           files: artifacts/*
-          body_path: docs/GITHUB_RELEASE_BODY_1.2.5.md
+          body_path: docs/GITHUB_RELEASE_BODY_1.2.7.md
