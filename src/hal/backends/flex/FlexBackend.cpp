@@ -1572,7 +1572,7 @@ void FlexBackend::setTxFrequency(qint64 hz)
         return;
     const int slice = m_slice.index;
     m_api.send(QStringLiteral("slice tune %1 %2 autopan=1").arg(slice).arg(mhz, 0, 'f', 6),
-               [this, mhz](int code, const QString &) {
+               [mhz](int code, const QString &) {
                    if (code != 0)
                        traceNote(QStringLiteral("la radio ha rifiutato la sintonia a %1 MHz (codice 0x%2)")
                                      .arg(mhz, 0, 'f', 6).arg(code, 0, 16));
