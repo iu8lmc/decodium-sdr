@@ -290,9 +290,12 @@ void TestSessionDemo::priorityScannerComparesSilentAndActiveSignals()
     // B: con la soglia sotto il rumore demo il segnale ferma la scansione;
     // il controllo trova attiva la priorità e vi rimane in ascolto.
     QVERIFY(session.startPriorityScan(first, second, 5000, priority, 200, -140));
-    QVERIFY(waitFor([&] { return session.priorityScanState() == QStringLiteral("Ascolto segnale"); }, 2500));
+    // Attese larghe: sul runner macOS Intel della release, il più lento dei
+    // cinque, quattro secondi non bastavano a due release di fila. Su una
+    // macchina normale si esce appena la condizione è vera.
+    QVERIFY(waitFor([&] { return session.priorityScanState() == QStringLiteral("Ascolto segnale"); }, 5000));
     QVERIFY(waitFor([&] { return frequency() == priority
-                                  && session.priorityScanState() == QStringLiteral("Ascolto prioritario"); }, 4000));
+                                  && session.priorityScanState() == QStringLiteral("Ascolto prioritario"); }, 10000));
     QTest::qWait(500);
     QCOMPARE(frequency(), priority);
     session.stopScan();
