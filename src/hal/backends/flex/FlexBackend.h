@@ -1,43 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// DECODIUM SDR — backend FlexRadio serie 6000 (RF-04).
+// DECODIUM SDR — backend FlexRadio serie 6000/8000 (RF-04).
 //
-// Mette insieme le due metà che c'erano già: il canale di comando su TCP 4992
-// e il decodificatore VITA-49. In mezzo c'è la sequenza che apre il flusso DAX
-// IQ, che è la parte che nessuno di noi ha potuto provare su una radio vera.
+// **Collegamento e gestione vengono da Decodium 4.0**, dove sono stati provati
+// su una FLEX-8600 vera fra il 28 e il 30/11/2026
+// (github.com/iu8lmc/Decodium-4.0-Core-Shannon, src/net/flex/FlexRadioLink.cpp
+// al commit a28f0551 — GPL-3.0, stesso autore). Di là vengono:
 //
-// **Come si comporta un backend scritto senza avere l'apparato.**
+//  - il canale di comando (`FlexApiClient`): ci si lega alla stazione GUI se
+//    c'è (SmartSDR, Maestro) come client secondario, che non costa un posto
+//    MultiFlex; con la radio libera si prende il ruolo GUI; ping ogni 5 s;
+//  - la slice: si usa quella attiva o in trasmissione di SmartSDR (o quella
+//    scelta dall'operatore), si segue quando cambia, si sintonizza con
+//    `autopan=1` perché senza la slice esce dal panadapter e la radio smette
+//    di dire la frequenza;
+//  - la trasmissione DAX: flusso `dax_tx`, `stream set tx=1` per prenderla a un
+//    altro programma DAX e renderla alla chiusura, `transmit set dax=1` solo
+//    quando si trasmette e rimessa com'era alla chiusura, pacchetti IF Data
+//    alla porta **4991** al ritmo della radio da un thread loro;
+//  - il PTT: chi lo chiede per ultimo vince, il rilascio aspetta che la coda
+//    sia uscita, una guardia lo rilascia se la voce smette di arrivare;
+//  - l'uscita: `xmit 0` e i comandi di chiusura spinti in rete e confermati
+//    dalla radio prima di andarsene, anche all'uscita del programma;
+//  - il pannello dei controlli (`FlexRadioControls`), il Tuner Genius XL
+//    (`TunerGeniusLink`) e il registro del dialogo (`FlexTrace`).
 //
-// La regola del progetto è che un backend che si collega e non consegna niente
-// è la peggiore delle promesse (CONSTITUTION §7). Qui la si rispetta in un
-// modo diverso dal tenerlo spento: il backend **si accorge di non ricevere e
-// lo dice**, con il comando esatto su cui si è fermato e il codice che la
-// radio ha risposto. Non resta zitto, non finge, e non lascia l'operatore a
-// guardare una traccia piatta chiedendosi se sia la banda o il programma.
-//
-// Le fonti pubbliche descrivono **due forme** del comando che crea il flusso:
-// una con `daxiq=<canale>` e una con `type=iq`. Non si sceglie a memoria — si
-// prova la prima, e se la radio la rifiuta si prova la seconda. Il firmware
-// che risponde è l'unico documento che conti.
-//
-// Chi ha un Flex davanti e trova qualcosa che non torna ha nel log tutto ciò
-// che serve a dirlo: ogni comando mandato e ogni risposta ricevuta.
+// **Quello che resta di DECODIUM SDR, e non è provato su una radio vera, è il
+// flusso DAX IQ**: lo spettro e la demodulazione sono nostri, quindi dalla
+// radio si prende l'IQ del panadapter e non l'audio della slice. La sequenza
+// che lo apre è scritta nella forma dei flussi DAX provati (vedi
+// FlexProtocol.h); se la radio rifiuta un passo si prova la forma precedente,
+// e se dopo tre secondi non arriva niente il backend lo dice, nominando le due
+// cause possibili.
 #pragma once
 
-#include "dsp/FirDecimator.h"
 #include "hal/IRadioBackend.h"
+#include "hal/backends/flex/FlexApiClient.h"
+#include "hal/backends/flex/FlexDiscovery.h"
+#include "hal/backends/flex/FlexRadioControls.h"
+#include "hal/backends/flex/FlexVitaStream.h"
+#include "hal/backends/flex/TunerGeniusLink.h"
 
 #include <QElapsedTimer>
 #include <QHash>
 #include <QHostAddress>
+#include <QMap>
+#include <QSet>
+#include <QTimer>
 
+#include <atomic>
 #include <memory>
-
-class QTimer;
-class QUdpSocket;
+#include <vector>
 
 namespace dsdr::hal::flex {
-
-class FlexClient;
 
 class FlexBackend : public IRadioBackend
 {
@@ -86,66 +100,99 @@ public:
 
     QVariant nativeCommand(const QString &command, const QVariantMap &args) override;
 
-    /// I passi della sequenza che apre il flusso, per il diario.
-    ///
-    /// Serve a una cosa sola, e vale la pena averla: quando su una radio vera
-    /// qualcosa non torna, il primo passo che non ha risposto `0` dice dove
-    /// guardare. Senza, resterebbe «non arrivano campioni», che non è una
-    /// diagnosi.
-    enum class Step {
+    /// All'uscita del programma: PTT giù, flussi chiusi, sorgente di
+    /// trasmissione rimessa, tutto confermato dalla radio prima di andarsene.
+    void shutdownNow();
+
+    /// Per le prove: dopo quanto la guardia rilascia un PTT senza voce.
+    void setPttGuardTimes(int noAudioMs) { m_guardNoAudioMs = noAudioMs; }
+
+    /// Per le prove e per il laboratorio: la porta dati della radio, che su
+    /// una radio vera è sempre la 4991.
+    void setRadioDataPort(quint16 port) { m_radioDataPort = port; }
+
+    /// I passi della sequenza che apre il flusso IQ, per il diario e per
+    /// `flex.status`: quando su una radio vera qualcosa non torna, il primo
+    /// passo che non ha risposto `0` dice dove guardare.
+    enum class IqStep {
         Idle,
-        UdpPort,        ///< `client udpport`
-        CreateStream,   ///< `stream create daxiq=…` (o la forma alternativa)
-        CreatePan,      ///< `display pan create`
-        BindStream,     ///< `dax iq s … daxiq_rate=…`
+        CreatePan,      ///< `display panafall create` (solo senza un panadapter da usare)
+        BindPan,        ///< `display pan set <pan> daxiq_channel=<n>`
+        CreateStream,   ///< `stream create type=dax_iq daxiq_channel=<n>`
+        SetRate,        ///< `stream set <flusso> daxiq_rate=<velocità>`
         Streaming,      ///< la sequenza è passata: si aspettano i pacchetti
-        CreateTxStream, ///< `stream create type=dax_tx`: il ritorno della voce
     };
-    Q_ENUM(Step)
-
-private slots:
-    void onCommandConnected();
-    void onCommandFailed(const QString &reason);
-    void onResponse(quint32 sequence, quint32 code, const QString &payload);
-    void readDatagrams();
-    void checkForSilence();
-
-    /// Svuota il ring di trasmissione verso la radio, un pacchetto per volta.
-    void pumpTxAudio();
-
-    /// Il guinzaglio del PTT. Se la trasmissione non viene chiusa da nessuno —
-    /// perché il programma si è impiantato, perché il canale di comando è
-    /// caduto — la chiude questo.
-    void onTransmitWatchdog();
+    Q_ENUM(IqStep)
 
 private:
+    struct SliceState {
+        int     index{-1};
+        QString letter;
+        double  frequencyMhz{0.0};
+        QString mode;
+        QString pan;
+        bool    transmitSlice{false};
+        bool    active{false};
+    };
+
+    // Tutti i flussi DAX della radio, nostri e degli altri programmi.
+    struct DaxStream {
+        QString type;
+        quint32 owner{0};
+        int     channel{0};
+        bool    tx{false};
+    };
+
     void setState(BackendState state);
     void reportError(BackendError::Code code, const QString &message, bool fatal = false);
+    void setStatusText(const QString &text);
+    void setWarning(const QString &text);
+    static QString stepName(IqStep step);
 
-    /// Manda il passo successivo della sequenza e annota il numero d'ordine
-    /// con cui tornerà la risposta.
-    void advance(Step step);
-    void sendStep(Step step);
+    // ── ricerca e collegamento ──────────────────────────────────────────
+    void reportDiscoveredRadios();
+    DeviceDescriptor descriptorFor(const RadioInfo &radio) const;
+    void connectToRadio();
+    void onApiConnected();
+    void onApiDisconnected();
+    void onStatus(const QString &object, const QMap<QString, QString> &kvs);
+    void tearDown();
 
-    /// Il nome del passo, per i messaggi. In italiano perché finisce sotto gli
-    /// occhi di chi opera, non solo nel log.
-    static QString stepName(Step step);
+    // ── slice (da Decodium 4.0) ─────────────────────────────────────────
+    void armSliceWatch();
+    bool adoptable(const QMap<QString, QString> &kvs) const;
+    void adoptSlice(int index, const QMap<QString, QString> &kvs);
+    void applySliceStatus(int index, const QMap<QString, QString> &kvs);
+    void createOwnSlice();
 
-    /// L'indirizzo con cui questa macchina raggiunge la radio.
-    ///
-    /// Non `localhost` e non il primo della lista: la radio deve mandare i
-    /// campioni sulla scheda da cui le stiamo parlando, e su una macchina con
-    /// più reti — una cablata verso la radio, una senza fili verso casa — la
-    /// scelta sbagliata produce un flusso che parte e non arriva.
+    // ── flusso IQ ───────────────────────────────────────────────────────
+    void startIq(const QString &pan);
+    void sendIqStep(IqStep step);
+    void onIqReply(IqStep step, int code, const QString &body);
+    void onIqPacket(const VitaPacket &packet);
+    void checkForSilence();
+    void notePanStatus(const QString &pan, const QMap<QString, QString> &kvs);
     QString localAddressFor(const QHostAddress &radio) const;
+
+    // ── trasmissione (da Decodium 4.0) ──────────────────────────────────
+    void createDaxTransmitStream();
+    void claimDaxTransmit();
+    void noteStreamStatus(const QString &object, const QMap<QString, QString> &kvs);
+    void noteForeignDax(quint32 id);
+    void keyUp();
+    void sendPttOff();
+    void checkPttGuard();
+    void onTransmitWatchdog();
+    void publishTxMeters();
 
     BackendState m_state = BackendState::Idle;
     bool m_open = false;
     bool m_ptt = false;
-    bool m_discovering = false;
 
     DeviceDescriptor m_device;
     QHostAddress m_radioAddress;
+    quint16 m_radioPort = 4992;
+    quint16 m_radioDataPort = kVitaDataPort;
     qint64 m_centerHz = 14'100'000;
     double m_sampleRate = 192'000.0;
 
@@ -154,76 +201,70 @@ private:
     ChannelId m_nextChannelId = 1;
     PanId m_nextPanId = 1;
 
-    std::unique_ptr<FlexClient> m_client;
-    std::unique_ptr<QUdpSocket> m_udp;
+    FlexRadioControls m_controls{this};
+    TunerGeniusLink   m_tuner{this};
+    FlexApiClient     m_api;
+    FlexDiscovery     m_discovery;
+    QTimer            m_discoveryWindow;
+    QSet<QString>     m_reportedRadios;
+    FlexVitaStream    m_vita;
+
     std::unique_ptr<SampleRing> m_iqRing;
-
-    Step m_step = Step::Idle;
-    quint32 m_pendingSequence = 0;
-
-    /// Se la prima forma del comando di creazione è stata rifiutata. La
-    /// seconda si prova una volta sola: rifiutate entrambe, il problema non è
-    /// la forma.
-    bool m_triedAlternateForm = false;
-
-    QString m_panStreamId;
-    quint16 m_udpPort = 0;
-    int m_daxChannel = 1;
-
-    /// Quanti pacchetti sono arrivati, e da quando si aspetta.
-    quint64 m_packets = 0;
-    quint64 m_frames = 0;
+    std::unique_ptr<SampleRing> m_txRing;
+    std::vector<float> m_decoded;
     quint64 m_sequence = 0;
-    QElapsedTimer m_sinceBind;
-    QTimer *m_silenceTimer = nullptr;
+    quint64 m_frames = 0;
+    quint64 m_iqPackets = 0;
+
+    bool m_wantConnected = false;
+    bool m_everConnected = false;     ///< in questa apertura il canale si è aperto almeno una volta
+    QTimer m_reconnect;
+    QTimer m_sliceWatch;
+    QTimer m_silenceTimer;
+    QString m_statusText;
+    QString m_warning;
+    QElapsedTimer m_clock;
+
+    // La slice in uso e quelle viste.
+    SliceState m_slice;
+    QMap<int, QMap<QString, QString>> m_knownSlices;
+    QString m_preferredSlice;
+    int m_createdSlice = -1;
+    bool m_awaitingOwnSlice = false;
+
+    // Il flusso IQ.
+    IqStep m_iqStep = IqStep::Idle;
+    bool m_udpRegistered = false;     ///< la radio ha accettato `client udpport`
+    QString m_pan;                    ///< il panadapter da cui viene l'IQ
+    bool m_ownPan = false;            ///< creato da noi: lo si toglie alla chiusura
+    int m_panDaxIqBefore = -1;        ///< il canale DAX IQ che il panadapter aveva prima
+    QMap<QString, QMap<QString, QString>> m_knownPans;
+    int m_daxIqChannel = 1;
+    quint32 m_iqStreamId = 0;
+    bool m_legacyIq = false;          ///< la radio ha voluto la forma precedente
     bool m_silenceReported = false;
 
-    /// Il contatore a quattro bit dei pacchetti VITA: serve a vedere i buchi.
-    /// Negativo finché non è arrivato il primo.
-    int m_lastPacketCount = -1;
-    quint64 m_gaps = 0;
-
-    std::vector<float> m_decoded;
-
-    // ── Trasmissione ─────────────────────────────────────────────────────
-    //
-    // La voce fa la strada opposta: dal ring che riempie il motore TX, in
-    // pacchetti VITA-49, verso la porta 4993 della radio.
-    std::unique_ptr<SampleRing> m_txRing;
+    // La trasmissione.
     quint32 m_txStreamId = 0;
-    quint8 m_txPacketCount = 0;
-
-    /// La frequenza che il client chiede per la trasmissione. Si tiene per
-    /// poterla dire, non per mandarla: la trasmissione segue la slice TX della
-    /// radio, che questo backend non governa. Vedi `setTxFrequency`.
+    bool m_txDaxEnabled = false;
+    int m_txDaxBefore = -1;           ///< la sorgente di trasmissione prima di noi
+    QHash<quint32, DaxStream> m_daxStreams;
+    QSet<quint32> m_foreignDaxOwners; ///< già segnalati
+    quint32 m_foreignTxBefore = 0;    ///< il flusso che trasmetteva prima di noi
+    bool m_txClaimed = false;
+    bool m_txClaimUnsupported = false;
+    int m_daxTxGain = 50;
     qint64 m_txFrequencyHz = 0;
-
-    /// Da 48 kHz a 24: SmartSDR vuole l'audio di trasmissione a ventiquattro,
-    /// il motore TX lo produce a quarantotto.
-    ///
-    /// **Con il passa-basso, non prendendo un campione su due.** Dimezzare la
-    /// velocità butta la banda fra 12 e 24 kHz addosso a quella che resta, e
-    /// lì sopra qualcosa c'è sempre: il limiter in coda alla catena genera
-    /// armoniche fino a fondo banda per mestiere. Ripiegate, non si sentono
-    /// come acuti — si sentono come una voce sporca, e chi trasmette è
-    /// l'ultimo ad accorgersene.
-    dsp::FirDecimator m_txDecimator;
-    std::vector<float> m_txScratch;
-    std::vector<dsp::Complex> m_txComplexIn;
-    std::vector<dsp::Complex> m_txComplexOut;
-    std::vector<float> m_txPacketBuffer;
-
-    /// Quanti campioni ci sono già dentro il pacchetto in costruzione. I
-    /// blocchi che arrivano dal ring non sono multipli di 128: senza questo,
-    /// ogni blocco lascerebbe indietro una coda.
-    std::size_t m_txPending = 0;
-
-    /// Il pacchetto in partenza, riusato: vedi CONSTITUTION §5.
-    QByteArray m_txDatagram;
-
-    QTimer *m_txTimer = nullptr;
-    QTimer *m_txWatchdog = nullptr;
-    quint64 m_txPackets = 0;
+    bool m_radioTransmitting = false;
+    bool m_sawRadioKeyed = false;
+    std::atomic<bool> m_pttOffPending{false};
+    QTimer m_pttOffGuard;
+    QTimer m_pttGuard;
+    QTimer m_txWatchdog;
+    int m_guardNoAudioMs = 6000;
+    qint64 m_pttOnMs = -1;
+    QHash<int, quint16> m_levelMeterBySlice;
+    qint64 m_lastMeterPublishMs = -1;
 };
 
 } // namespace dsdr::hal::flex

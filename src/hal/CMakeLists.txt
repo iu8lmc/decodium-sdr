@@ -79,9 +79,14 @@ if(DSDR_BACKEND_IQFILE)
 endif()
 
 if(DSDR_BACKEND_FLEX_PROBE)
-    # Metà del protocollo SmartSDR: il canale di comando. Non è un backend —
-    # non riceve campioni — ma dice se la radio risponde e chi è.
+    # Il canale di comando SmartSDR e la sonda «Interroga». Il collegamento
+    # (FlexApiClient) e il registro (FlexTrace) vengono da Decodium 4.0, dove
+    # sono provati su una FLEX-8600.
     list(APPEND DSDR_HAL_SOURCES
+        backends/flex/FlexTrace.h
+        backends/flex/FlexTrace.cpp
+        backends/flex/FlexApiClient.h
+        backends/flex/FlexApiClient.cpp
         backends/flex/FlexProtocol.h
         backends/flex/FlexProtocol.cpp
         backends/flex/FlexClient.h
@@ -91,14 +96,28 @@ if(DSDR_BACKEND_FLEX_PROBE)
     )
     list(APPEND DSDR_HAL_DEFINES DSDR_BACKEND_FLEX_PROBE)
 
-    # Il backend vero: usa i pezzi qui sopra e ci mette in mezzo la sequenza
-    # che apre il flusso DAX IQ.
+    # Il backend vero: la gestione della radio di Decodium 4.0 (slice,
+    # trasmissione DAX, PTT, controlli, Tuner Genius XL) e il flusso DAX IQ.
     if(DSDR_BACKEND_FLEX)
         list(APPEND DSDR_HAL_SOURCES
+            backends/flex/FlexDiscovery.h
+            backends/flex/FlexDiscovery.cpp
+            backends/flex/FlexNativeSend.cpp
+            backends/flex/FlexVitaStream.h
+            backends/flex/FlexVitaStream.cpp
+            backends/flex/FlexRadioControls.h
+            backends/flex/FlexRadioControls.cpp
+            backends/flex/TunerGeniusLink.h
+            backends/flex/TunerGeniusLink.cpp
             backends/flex/FlexBackend.h
             backends/flex/FlexBackend.cpp
         )
         list(APPEND DSDR_HAL_DEFINES DSDR_BACKEND_FLEX)
+        # La trasmissione DAX alza la risoluzione del timer (winmm) e manda
+        # dalla socket nativa (ws2_32).
+        if(WIN32)
+            set(DSDR_HAL_NEEDS_WINMM ON)
+        endif()
     endif()
     set(DSDR_HAL_NEEDS_NETWORK ON)
 endif()
@@ -268,6 +287,10 @@ add_library(dsdr_hal STATIC ${DSDR_HAL_SOURCES})
 
 target_compile_definitions(dsdr_hal PUBLIC ${DSDR_HAL_DEFINES})
 target_link_libraries(dsdr_hal PUBLIC dsdr::common dsdr::dsp Qt6::Core)
+
+if(DSDR_HAL_NEEDS_WINMM)
+    target_link_libraries(dsdr_hal PRIVATE winmm ws2_32)
+endif()
 
 if(DSDR_HAL_NEEDS_NETWORK)
     target_link_libraries(dsdr_hal PUBLIC Qt6::Network)

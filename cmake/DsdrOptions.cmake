@@ -16,16 +16,17 @@ option(DSDR_BACKEND_COLIBRI "Backend ColibriNANO (Expert Electronics)"          
 option(DSDR_BACKEND_IQFILE  "Riproduzione di registrazioni IQ (RF-17)"          ON)
 option(DSDR_BACKEND_AUDIORIG "Radio tradizionali via audio + CAT (SPEC-004)"       ON)
 option(DSDR_BACKEND_FLEX_PROBE "Canale di comando SmartSDR (metà di RF-04)"      ON)
-# Il backend FlexRadio e' scritto ma non e' mai stato provato su una radio
-# vera: la sequenza che apre il flusso DAX IQ cambia fra le versioni maggiori
-# del firmware, e le fonti pubbliche ne descrivono due forme.
+# Il backend FlexRadio: collegamento, slice, trasmissione DAX, PTT, controlli e
+# Tuner Genius XL vengono da Decodium 4.0, dove sono provati su una FLEX-8600
+# vera. Il flusso DAX IQ, che e' la parte nostra, non e' ancora stato provato
+# su una radio vera (docs/backends/flex.md).
 #
 # Acceso lo stesso, e non e' una svista. La regola «un backend che non consegna
 # campioni non si mostra» qui si rispetta in un altro modo: se la sequenza non
 # passa, il backend dice su quale comando si e' fermato e con che codice; se
 # passa e non arrivano pacchetti, lo dice pure, nominando le due cause
-# possibili. Non tace, non finge, e chi ha un Flex davanti ha nel diario tutto
-# quello che serve a chiudere la questione in dieci minuti.
+# possibili. Non tace, non finge, e chi ha un Flex davanti ha nel registro
+# decodium-sdr-flex.log tutto quello che serve a chiudere la questione.
 option(DSDR_BACKEND_FLEX    "Backend FlexRadio SmartSDR (RF-04)"                ON)
 option(DSDR_BACKEND_TCI     "Backend TCI / SunSDR (RF-05)"                      OFF)
 option(DSDR_BACKEND_KIWI    "Backend KiwiSDR (RF-06)"                           OFF)

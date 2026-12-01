@@ -14,8 +14,11 @@ dsdr_add_test(tst_hal_conformance
 # attivo quello è il PTT — nessuno deve poter mandare in aria una portante
 # lanciando i test. Il secondo è che una sonda per ogni prova faceva durare la
 # conformance due minuti.
+#
+# Per lo stesso motivo la suite non cerca i FlexRadio in rete: aprirebbe il
+# primo trovato e ci proverebbe il PTT.
 set_tests_properties(tst_hal_conformance PROPERTIES
-    ENVIRONMENT "DSDR_AUDIORIG_NO_PROBE=1")
+    ENVIRONMENT "DSDR_AUDIORIG_NO_PROBE=1;DSDR_FLEX_NO_DISCOVERY=1")
 
 # Il rilevamento in rete: i pacchetti si costruiscono a mano, e nessuna radio
 # deve essere accesa perche' il test dica qualcosa.
@@ -135,6 +138,26 @@ if(DSDR_BACKEND_FLEX_PROBE)
     dsdr_add_test(tst_flex_protocol
         SOURCES tst_flex_protocol.cpp
         LIBRARIES dsdr::hal)
+endif()
+
+if(DSDR_BACKEND_FLEX)
+    # Il backend contro una radio finta che risponde come la FLEX-8600 su cui
+    # Decodium 4.0 è stato provato: collegamento, slice, DAX IQ, trasmissione
+    # DAX alla porta 4991, PTT e chiusura.
+    dsdr_add_test(tst_flex_backend
+        SOURCES tst_flex_backend.cpp FlexFakeRadio.h
+        LIBRARIES dsdr::hal Qt6::Network)
+    # La stessa radio finta, da lanciare a mano per vedere l'applicazione
+    # collegarsi senza un Flex (vedi docs/backends/flex.md). Non è un test.
+    add_executable(flex_fake_radio flex_fake_radio.cpp FlexFakeRadio.h)
+    target_link_libraries(flex_fake_radio PRIVATE dsdr::hal Qt6::Network)
+    # Il pannello dei controlli e il Tuner Genius XL, da Decodium 4.0.
+    dsdr_add_test(tst_flex_controls
+        SOURCES tst_flex_controls.cpp
+        LIBRARIES dsdr::hal)
+    dsdr_add_test(tst_tunergenius
+        SOURCES tst_tunergenius.cpp tunergenius_fake.h
+        LIBRARIES dsdr::hal Qt6::Network)
 endif()
 
 if(DSDR_BACKEND_DEMO)

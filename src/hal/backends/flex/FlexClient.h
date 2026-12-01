@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// DECODIUM SDR — il collegamento a un FlexRadio serie 6000.
+// DECODIUM SDR — «Interroga»: chi è il FlexRadio che si è annunciato.
 //
-// Apre il canale di comando su TCP 4992, fa la stretta di mano e raccoglie
-// quello che la radio dice di sé. Non riceve campioni: quello è il flusso
-// VITA-49 su UDP, ed è la metà del protocollo che manca (vedi
-// `docs/backends/flex.md`).
+// La sonda del RadioScout. Apre il canale di comando, si fa dire dalla radio
+// versione, soprannome, nominativo e fette aperte, e se ne va: il rilevamento
+// dice «c'è», questa dice «ci parlo».
 //
-// Serve già così. Chi ha un Flex e non sa se il problema è la rete, il
-// firewall o il programma, con questo ha una risposta: il collegamento si
-// apre, la radio dice versione, modello e nominativo, ed elenca le fette che
-// ha aperte. È la stessa domanda a cui risponde il rilevamento, un passo più
-// in là — dal «c'è» al «ci parlo».
+// Il collegamento è quello di Decodium 4.0 (`FlexApiClient`), provato su una
+// radio vera, nel ruolo di **client secondario**: si lega alla stazione GUI se
+// c'è, e non si registra mai come GUI. Una sonda non deve occupare uno dei posti
+// MultiFlex che la radio concede, né cambiare qualcosa a SmartSDR che gira
+// accanto. Prima di questa revisione la sonda non chiedeva gli stati alla
+// radio (`sub radio all`) e aspettava che arrivassero da soli.
 #pragma once
 
-#include <QHash>
+#include "hal/backends/flex/FlexApiClient.h"
+
+#include <QMap>
 #include <QObject>
 #include <QString>
-
-#include <memory>
-
-class QTcpSocket;
+#include <QTimer>
 
 namespace dsdr::hal::flex {
 
@@ -31,20 +30,15 @@ public:
     explicit FlexClient(QObject *parent = nullptr);
     ~FlexClient() override;
 
+    /// `address` è un IPv4, con ":porta" se non è la 4992.
     void connectTo(const QString &address, int timeoutMs = 4000);
     void disconnectFrom();
-    bool isConnected() const;
+    bool isConnected() const { return m_api.isConnected(); }
 
-    /// Manda un comando e restituisce il numero d'ordine con cui tornerà la
-    /// risposta. Zero se il collegamento non è aperto.
-    quint32 send(const QString &command);
+    QString version() const { return m_api.radioVersion(); }
 
-    QString version() const { return m_version; }
-    QString handle() const { return m_handle; }
-
-    /// Quello che la radio ha detto di sé, raccolto dagli stati che manda da
-    /// sé senza che nessuno chieda.
-    QHash<QString, QString> radioFields() const { return m_radio; }
+    /// Quello che la radio ha detto di sé.
+    QMap<QString, QString> radioFields() const { return m_radio; }
     QStringList slices() const;
 
 signals:
@@ -52,24 +46,19 @@ signals:
     void disconnected();
     void failed(const QString &reason);
 
-    /// La radio ha detto qualcosa di sé: versione, modello, fette.
+    /// La radio ha detto qualcosa di sé: modello, soprannome, nominativo.
     void described(const QString &summary);
 
-    void responseReceived(quint32 sequence, quint32 code, const QString &payload);
-
-private slots:
-    void readLines();
-
 private:
-    void handleLine(const QString &raw);
+    void onStatus(const QString &object, const QMap<QString, QString> &kvs);
+    void noteFields(const QMap<QString, QString> &fields);
 
-    std::unique_ptr<QTcpSocket> m_socket;
-    QByteArray m_buffer;
-    QString m_version;
-    QString m_handle;
-    QHash<QString, QString> m_radio;
-    QHash<QString, QString> m_slices;
-    quint32 m_sequence = 0;
+    FlexApiClient m_api;
+    QTimer m_timeout;
+    QString m_address;
+    QMap<QString, QString> m_radio;
+    QMap<QString, QString> m_slices;
+    QString m_lastSummary;
 };
 
 } // namespace dsdr::hal::flex

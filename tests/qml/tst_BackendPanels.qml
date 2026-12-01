@@ -39,8 +39,29 @@ TestCase {
     }
 
     Component {
+        id: flexPanel
+        FlexDevicePanel {}
+    }
+
+    Component {
         id: panelHost
         BackendPanelHost {}
+    }
+
+    function test_flex_panel_survives_empty_commands() {
+        const panel = createTemporaryObject(flexPanel, testCase, { width: 300 })
+        verify(panel !== null, "FlexDevicePanel non istanziato")
+        verify(panel.height > 0, "pannello FlexRadio di altezza nulla")
+        verify(panel.title.length > 0, "titolo mancante")
+        // Senza radio i comandi nativi non rispondono: lo stato resta vuoto
+        // ma definito, e niente si dichiara pronto.
+        verify(panel.status !== undefined)
+        verify(panel.controls !== undefined)
+        verify(panel.tuner !== undefined)
+        compare(panel.ready, false)
+        compare(panel.sliceReady, false)
+        compare(panel.listOf(""), [])
+        compare(panel.listOf("ANT1,ANT2"), ["ANT1", "ANT2"])
     }
 
     function test_soapy_panel_survives_empty_commands() {

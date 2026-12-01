@@ -4,6 +4,37 @@ Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 
 ## [Non rilasciato]
 
+### FlexRadio: collegamento e gestione da Decodium 4.0
+
+Il codice FlexRadio di Decodium 4.0 — provato su una FLEX-8600 vera fra il 28 e
+il 30 novembre 2026 — entra nel backend `flex` (commit `a28f0551` di
+iu8lmc/Decodium-4.0-Core-Shannon, stesso autore, GPL-3.0). Resta di DECODIUM SDR,
+e da provare su una radio vera, il flusso DAX IQ. Dettagli in
+`docs/backends/flex.md`.
+
+- **Rilevamento**: il backend ascolta gli annunci su UDP 4992 e mette in elenco
+  le radio. Prima un Flex trovato restava «riconosciuto, non apribile».
+  `DSDR_FLEX_ADDRESS` per una radio che gli annunci non raggiungono,
+  `DSDR_FLEX_NO_DISCOVERY` per i test.
+- **Collegamento**: ci si lega a SmartSDR da client secondario (non costa un
+  posto MultiFlex), ping ogni 5 s, nuovo tentativo ogni 5 s se cade.
+- **Slice**: si usa quella di SmartSDR; la frequenza di trasmissione la
+  sintonizza con `autopan=1`.
+- **Trasmissione**: alla porta **4991** (non 4993), nella forma di nDAX, al ritmo
+  della radio da un thread suo; `transmit set dax=1` e la presa del flusso DAX
+  solo al PTT, rimessi com'erano alla chiusura; livello DAX regolabile.
+- **PTT**: rilascio dopo la coda, guardia senza voce, il PTT scende se la radio
+  torna in ricezione da sé, `xmit 0` confermato dalla radio all'uscita.
+- **Codice di classe**: il campo dei canali vale `01` per l'IQ, non `11`. Con la
+  lettura di prima ogni pacchetto DAX IQ con i codici di FlexLib sarebbe stato
+  scartato.
+- **DAX IQ**: nella forma dei flussi DAX provati (`stream create type=dax_iq`),
+  con la forma di prima come seconda prova; sul panadapter della slice, senza
+  spostarlo; la velocità la dice il pacchetto.
+- **Pannello FlexRadio**: modo e antenne della slice, potenze, livello DAX,
+  profilo TX, ATU, misure in trasmissione, Tuner Genius XL.
+- **Registro** `decodium-sdr-flex.log` del dialogo con la radio.
+
 ## [1.2.5] «Goldsmith» — 2026-08-16
 
 La release più grande da quando esiste lo schema dei nomi: **diecimila righe su

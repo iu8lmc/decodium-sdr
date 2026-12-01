@@ -1,78 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//
+// parseStreamId e hexId vengono da Decodium 4.0
+// (github.com/iu8lmc/Decodium-4.0-Core-Shannon, src/net/flex/FlexRadioLink.cpp
+// al commit a28f0551 — GPL-3.0, stesso autore), provati su una FLEX-8600.
 #include "hal/backends/flex/FlexProtocol.h"
+
+#include <QStringList>
 
 namespace dsdr::hal::flex {
 
-Line parseLine(const QString &raw)
-{
-    Line line;
-    const QString text = raw.trimmed();
-    if (text.isEmpty())
-        return line;
-
-    const QChar tag = text.at(0);
-    const QString rest = text.mid(1);
-
-    if (tag == QLatin1Char('V')) {
-        line.kind = LineKind::Version;
-        line.payload = rest;
-        return line;
-    }
-
-    if (tag == QLatin1Char('H')) {
-        line.kind = LineKind::Handle;
-        line.handle = rest;
-        return line;
-    }
-
-    const QStringList parts = rest.split(QLatin1Char('|'));
-
-    if (tag == QLatin1Char('R') && parts.size() >= 2) {
-        line.kind = LineKind::Response;
-        line.sequence = parts.at(0).toUInt();
-        // Il codice è **esadecimale**. Letto in decimale, `50000015` resta un
-        // numero plausibile e il comando fallito sembrerebbe riuscito.
-        line.code = parts.at(1).toUInt(nullptr, 16);
-        line.payload = parts.mid(2).join(QLatin1Char('|'));
-        return line;
-    }
-
-    if (tag == QLatin1Char('S') && parts.size() >= 2) {
-        line.kind = LineKind::Status;
-        line.handle = parts.at(0);
-        line.payload = parts.mid(1).join(QLatin1Char('|'));
-        return line;
-    }
-
-    if (tag == QLatin1Char('M') && parts.size() >= 2) {
-        line.kind = LineKind::Message;
-        line.code = parts.at(0).toUInt(nullptr, 16);
-        line.payload = parts.mid(1).join(QLatin1Char('|'));
-        return line;
-    }
-
-    return line;
-}
-
-QString buildCommand(quint32 sequence, const QString &command)
-{
-    return QStringLiteral("C%1|%2\n").arg(sequence).arg(command);
-}
-
-QHash<QString, QString> parseFields(const QString &payload)
-{
-    QHash<QString, QString> fields;
-    const QStringList tokens = payload.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    for (const QString &token : tokens) {
-        const int equals = token.indexOf(QLatin1Char('='));
-        if (equals <= 0)
-            continue;
-        fields.insert(token.left(equals), token.mid(equals + 1));
-    }
-    return fields;
-}
-
-QString describeRadio(const QHash<QString, QString> &fields)
+QString describeRadio(const QMap<QString, QString> &fields)
 {
     const QString model = fields.value(QStringLiteral("model"));
     const QString nickname = fields.value(QStringLiteral("nickname"));
@@ -91,30 +28,78 @@ QString describeRadio(const QHash<QString, QString> &fields)
     return parts.join(QStringLiteral(" · "));
 }
 
+quint32 parseStreamId(const QString &text)
+{
+    QString token = text.trimmed().section(QLatin1Char(' '), 0, 0);
+    // "0x40000000,0x42000000": il primo è quello che si è chiesto.
+    token = token.section(QLatin1Char(','), 0, 0);
+    if (token.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
+        token = token.mid(2);
+    bool ok = false;
+    const quint32 id = token.toUInt(&ok, 16);
+    return ok ? id : 0;
+}
+
+QString hexId(quint32 id)
+{
+    return QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0'));
+}
+
 QString commandUdpPort(quint16 port)
 {
     return QStringLiteral("client udpport %1").arg(port);
 }
 
-QString commandCreateIqStream(int channel, const QString &clientIp, quint16 port)
+QString commandCreatePanafall(int width, int height)
 {
-    // L'indirizzo si dice per esteso: la radio manderebbe i campioni a chi ha
-    // aperto il canale di comando, e su una macchina con più schede di rete
-    // non è detto che sia quella su cui si vuole riceverli.
-    return QStringLiteral("stream create daxiq=%1 ip=%2 port=%3")
-        .arg(channel).arg(clientIp).arg(port);
+    return QStringLiteral("display panafall create x=%1 y=%2").arg(width).arg(height);
 }
 
-QString commandCreatePanadapter(int width, int height)
+QString commandCreatePanadapterLegacy(int width, int height)
 {
     return QStringLiteral("display pan create x=%1 y=%2").arg(width).arg(height);
 }
 
-QString commandBindIqStream(int channel, const QString &panStreamId,
-                            int sampleRate, const QString &clientHandle)
+QString commandSetPanDaxIq(const QString &pan, int channel)
+{
+    return QStringLiteral("display pan set %1 daxiq_channel=%2").arg(pan).arg(channel);
+}
+
+QString commandCreateDaxIqStream(int channel)
+{
+    return QStringLiteral("stream create type=dax_iq daxiq_channel=%1").arg(channel);
+}
+
+QString commandCreateDaxIqStreamLegacy(int channel, const QString &clientIp, quint16 port)
+{
+    // L'indirizzo si dice per esteso: su una macchina con più schede di rete
+    // la radio non può indovinare su quale si vogliano ricevere i campioni.
+    return QStringLiteral("stream create daxiq=%1 ip=%2 port=%3")
+        .arg(channel).arg(clientIp).arg(port);
+}
+
+QString commandSetDaxIqRate(quint32 streamId, int sampleRate)
+{
+    return QStringLiteral("stream set %1 daxiq_rate=%2").arg(hexId(streamId)).arg(sampleRate);
+}
+
+QString commandBindDaxIqLegacy(int channel, const QString &pan, int sampleRate,
+                               quint32 clientHandle)
 {
     return QStringLiteral("dax iq s %1 pan=%2 daxiq_rate=%3 client_handle=%4")
-        .arg(channel).arg(panStreamId).arg(sampleRate).arg(clientHandle);
+        .arg(channel).arg(pan).arg(sampleRate).arg(hexId(clientHandle));
+}
+
+QString commandPanCenter(const QString &pan, qint64 hz)
+{
+    return QStringLiteral("display pan set %1 center=%2")
+        .arg(pan)
+        .arg(static_cast<double>(hz) / 1e6, 0, 'f', 6);
+}
+
+QString commandRemoveStream(quint32 streamId)
+{
+    return QStringLiteral("stream remove %1").arg(hexId(streamId));
 }
 
 } // namespace dsdr::hal::flex

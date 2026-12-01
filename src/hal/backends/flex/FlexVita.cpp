@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Origine: Decodium 4.0 (github.com/iu8lmc/Decodium-4.0-Core-Shannon),
+// src/net/flex/FlexVita.cpp e FlexVitaStream.cpp (FlexTxPacer::buildPacket)
+// al commit a28f0551 — GPL-3.0, stesso autore (IU8LMC). Provato su una
+// FLEX-8600 vera fra il 28 e il 30/11/2026. La lettura dei campioni IQ è quella
+// che DECODIUM SDR aveva già. Vedi FlexVita.h per le modifiche.
 #include "hal/backends/flex/FlexVita.h"
 
 #include <QtEndian>
@@ -9,87 +15,104 @@ namespace dsdr::hal::flex {
 
 namespace {
 
-// Le maschere dell'intestazione VITA-49. Sono dello standard, non di
-// FlexRadio: la stessa intestazione la usano tutti quelli che parlano VITA.
-constexpr quint32 kPacketTypeMask = 0xF0000000;
-constexpr quint32 kPacketTypeIfDataWithStreamId = 0x10000000;
-constexpr quint32 kClassIdPresent = 0x08000000;
-constexpr quint32 kTrailerPresent = 0x04000000;
-constexpr quint32 kTsiMask = 0x00C00000;
-constexpr quint32 kTsfMask = 0x00300000;
-constexpr quint32 kPacketCountMask = 0x000F0000;
-constexpr quint32 kPacketSizeMask = 0x0000FFFF;
+// Parola d'intestazione (VITA 49.2 §5.1.1), big-endian sul filo:
+//   31..28 tipo   27 C (class ID)   26 T (coda)   25..24 riservati
+//   23..22 TSI    21..20 TSF        19..16 contatore   15..0 dimensione in parole
+constexpr uint32_t kClassIdPresentBit = 1u << 27;
+constexpr uint32_t kTrailerPresentBit = 1u << 26;
 
-constexpr quint32 kOuiMask = 0x00FFFFFF;
+/// Intestazione, flusso, class ID, timestamp intero e frazionario.
+constexpr int kDataHeaderBytes = 28;
 
-inline quint32 word(const uchar *p)
+uint32_t readU32(const uint8_t* p)
 {
     return qFromBigEndian<quint32>(p);
 }
 
 } // namespace
 
-VitaPacket parseVita(const QByteArray &datagram)
+bool parseVitaPacket(const uint8_t* data, int size, VitaPacket& out)
 {
-    VitaPacket packet;
+    if (!data || size < 4)
+        return false;
 
-    // Quattro parole sono il minimo per avere intestazione, flusso e classe.
-    if (datagram.size() < 16)
-        return packet;
+    const uint32_t word0 = readU32(data);
 
-    const auto *base = reinterpret_cast<const uchar *>(datagram.constData());
-    const quint32 header = word(base);
+    out = VitaPacket{};
+    out.type        = static_cast<VitaPacketType>((word0 >> 28) & 0x0F);
+    out.hasClassId  = (word0 & kClassIdPresentBit) != 0;
+    out.hasTrailer  = (word0 & kTrailerPresentBit) != 0;
+    out.tsi         = static_cast<Tsi>((word0 >> 22) & 0x03);
+    out.tsf         = static_cast<Tsf>((word0 >> 20) & 0x03);
+    out.packetCount = static_cast<uint8_t>((word0 >> 16) & 0x0F);
+    out.sizeWords   = static_cast<uint16_t>(word0 & 0xFFFF);
 
-    // Solo i pacchetti dati con identificativo di flusso: gli altri — contesto,
-    // dati estesi — parlano d'altro, e decodificarli darebbe campioni che non
-    // sono campioni.
-    if ((header & kPacketTypeMask) != kPacketTypeIfDataWithStreamId)
-        return packet;
-    if (!(header & kClassIdPresent))
-        return packet;
+    int offset = 4;
 
-    packet.streamId = word(base + 4);
-
-    const quint32 classHigh = word(base + 8);
-    const quint32 classLow = word(base + 12);
-    if ((classHigh & kOuiMask) != kFlexOui)
-        return packet;
-    if (static_cast<quint16>(classLow >> 16) != kFlexInformationClass)
-        return packet;
-
-    packet.packetClass = static_cast<quint16>(classLow & 0xFFFF);
-    packet.packetCount = static_cast<quint8>((header & kPacketCountMask) >> 16);
-
-    // L'intestazione non è di misura fissa: i marcatori temporali ci sono solo
-    // se i bit lo dicono. Darla per fissa funziona finché una radio non ne
-    // manda uno senza — e allora tutti i campioni scivolano di due parole,
-    // restando plausibili.
-    int words = 4;                                  // intestazione, flusso, classe
-    if ((header & kTsiMask) != 0)
-        words += 1;                                 // secondi interi
-    if ((header & kTsfMask) != 0)
-        words += 2;                                 // frazione, 64 bit
-    packet.payloadOffset = words * 4;
-
-    // La misura dichiarata è in parole da 32 bit e comprende tutto.
-    const int declared = static_cast<int>(header & kPacketSizeMask) * 4;
-    int available = qMin(declared > 0 ? declared : datagram.size(), datagram.size());
-    if (header & kTrailerPresent)
-        available -= 4;
-
-    packet.payloadBytes = available - packet.payloadOffset;
-    if (packet.payloadBytes <= 0) {
-        packet.payloadBytes = 0;
-        return packet;
+    if (out.hasStreamId()) {
+        if (size < offset + 4)
+            return false;
+        out.streamId = readU32(data + offset);
+        offset += 4;
     }
 
-    packet.valid = true;
-    return packet;
+    if (out.hasClassId) {
+        if (size < offset + 8)
+            return false;
+        // Parola 2: l'OUI nei 24 bit bassi. Parola 3: classe informativa sopra,
+        // classe del pacchetto sotto.
+        out.classId.oui              = readU32(data + offset) & 0x00FFFFFFu;
+        const uint32_t classWord     = readU32(data + offset + 4);
+        out.classId.informationClass = static_cast<uint16_t>(classWord >> 16);
+        out.classId.packetClass      = static_cast<uint16_t>(classWord & 0xFFFFu);
+        offset += 8;
+    }
+
+    if (out.tsi != Tsi::None) {
+        if (size < offset + 4)
+            return false;
+        out.integerTimestamp = readU32(data + offset);
+        offset += 4;
+    }
+
+    if (out.tsf != Tsf::None) {
+        if (size < offset + 8)
+            return false;
+        out.fractionalTimestamp = (static_cast<uint64_t>(readU32(data + offset)) << 32)
+                                | readU32(data + offset + 4);
+        offset += 8;
+    }
+
+    int end = size;
+    if (out.hasTrailer) {
+        if (size < offset + 4)
+            return false;
+        end -= 4;
+        out.trailer = readU32(data + end);
+    }
+
+    // La dimensione dichiarata comanda quando sta dentro il datagramma: uno
+    // allungato dalla rete darebbe al decodificatore una coda di zeri. Una
+    // dimensione più grande del datagramma vuol dire un pacchetto troncato, e
+    // si rifiuta invece di leggere oltre.
+    const int declared = static_cast<int>(out.sizeWords) * 4;
+    if (declared > size)
+        return false;
+    if (declared >= offset && declared <= end)
+        end = declared - (out.hasTrailer ? 4 : 0);
+
+    if (end < offset)
+        return false;
+
+    out.payload       = data + offset;
+    out.payloadOffset = offset;
+    out.payloadBytes  = end - offset;
+    return true;
 }
 
-std::size_t decodeIq(const QByteArray &datagram, const VitaPacket &packet, float *out)
+std::size_t decodeIq(const VitaPacket& packet, float* out)
 {
-    if (!packet.valid || !out)
+    if (!out || !packet.payload || !packet.isFlexSignalData())
         return 0;
 
     // Il formato lo dichiara il pacchetto. Un canale solo, o una precisione
@@ -99,12 +122,11 @@ std::size_t decodeIq(const QByteArray &datagram, const VitaPacket &packet, float
     if (!packet.isPair32())
         return 0;
 
-    const int values = packet.payloadBytes / 4;
+    const int values = (packet.payloadBytes / 8) * 2;
     if (values < 2)
         return 0;
 
-    const auto *p = reinterpret_cast<const uchar *>(datagram.constData())
-                  + packet.payloadOffset;
+    const uint8_t* p = packet.payload;
 
     // Tutto viaggia in ordine di rete: leggere com'è in memoria funzionerebbe
     // solo su una macchina big endian, e le nostre non lo sono.
@@ -130,67 +152,94 @@ std::size_t decodeIq(const QByteArray &datagram, const VitaPacket &packet, float
     return static_cast<std::size_t>(values / 2);
 }
 
-void buildTxAudioPacket(QByteArray &packet, quint32 streamId, quint8 packetCount,
-                        const float *samples, int count)
+void buildFlexDataPacket(QByteArray&    out,
+                         VitaPacketType type,
+                         uint32_t       streamId,
+                         FlexClass      packetClass,
+                         const char*    payload,
+                         int            payloadBytes,
+                         uint8_t        packetCount,
+                         uint64_t       sampleCount)
+{
+    const int packetBytes = kDataHeaderBytes + payloadBytes;
+    const uint16_t sizeWords = static_cast<uint16_t>((packetBytes + 3) / 4);
+
+    // Stessa misura del pacchetto prima: nessuna allocazione.
+    out.resize(sizeWords * 4);
+    auto* w = reinterpret_cast<uchar*>(out.data());
+
+    const uint32_t word0 = (static_cast<uint32_t>(type) << 28)
+                         | kClassIdPresentBit
+                         | (static_cast<uint32_t>(Tsi::Other) << 22)
+                         | (static_cast<uint32_t>(Tsf::SampleCount) << 20)
+                         | (static_cast<uint32_t>(packetCount & 0x0F) << 16)
+                         | sizeWords;
+
+    qToBigEndian<quint32>(word0, w);
+    qToBigEndian<quint32>(streamId, w + 4);
+    qToBigEndian<quint32>(kFlexOui, w + 8);
+    qToBigEndian<quint32>((static_cast<uint32_t>(kFlexInformationClass) << 16)
+                              | static_cast<uint32_t>(packetClass),
+                          w + 12);
+    // Timestamp intero: nessuno (TSI=Other). Frazionario: il conteggio dei
+    // campioni, su due parole.
+    qToBigEndian<quint32>(0u, w + 16);
+    qToBigEndian<quint32>(static_cast<quint32>(sampleCount >> 32), w + 20);
+    qToBigEndian<quint32>(static_cast<quint32>(sampleCount & 0xFFFFFFFFull), w + 24);
+
+    if (payloadBytes > 0)
+        std::memcpy(out.data() + kDataHeaderBytes, payload, static_cast<size_t>(payloadBytes));
+    // Il resto della parola, se il carico non è multiplo di quattro.
+    for (int i = kDataHeaderBytes + payloadBytes; i < out.size(); ++i)
+        out[i] = '\0';
+}
+
+QByteArray buildFlexDataPacket(VitaPacketType type,
+                               uint32_t       streamId,
+                               FlexClass      packetClass,
+                               const char*    payload,
+                               int            payloadBytes,
+                               uint8_t        packetCount,
+                               uint64_t       sampleCount)
+{
+    QByteArray out;
+    buildFlexDataPacket(out, type, streamId, packetClass, payload, payloadBytes, packetCount,
+                        sampleCount);
+    return out;
+}
+
+void buildTxAudioPacket(QByteArray& out, QByteArray& scratch, quint32 streamId,
+                        quint8 packetCount, quint64 sampleCount,
+                        const float* samples, int count)
 {
     if (!samples || count <= 0) {
-        packet.clear();
+        out.clear();
         return;
     }
 
-    // Intestazione, identificativo di flusso, due parole di classe, e poi i
-    // campioni: la stessa forma che si legge in ricezione, costruita
-    // all'incontrario. Niente marcatori temporali — la radio non li chiede per
-    // l'audio, e metterceli allungherebbe ogni pacchetto di due parole per
-    // un'informazione che nessuno legge.
-    const int payloadWords = count * 2;              // due canali
-    const int totalWords = 4 + payloadWords;
-
-    packet.resize(totalWords * 4);
-    auto *out = reinterpret_cast<uchar *>(packet.data());
-
-    // Tipo: dati con identificativo di flusso, classe presente, nessun
-    // marcatore temporale. La misura è in parole a 32 bit e comprende
-    // l'intestazione: è il campo che la radio usa per sapere dove finisce il
-    // pacchetto, e sbagliarlo non produce un errore — produce campioni letti
-    // oltre la fine.
-    const quint32 header = kPacketTypeIfDataWithStreamId | kClassIdPresent
-        | ((static_cast<quint32>(packetCount) << 16) & kPacketCountMask)
-        | (static_cast<quint32>(totalWords) & kPacketSizeMask);
-
-    qToBigEndian<quint32>(header, out);
-    qToBigEndian<quint32>(streamId, out + 4);
-
-    // Le due parole di classe: l'OUI del costruttore, poi la classe
-    // d'informazione e il codice di pacchetto. Il codice **descrive** il
-    // carico — trentadue bit per campione, due canali, virgola mobile — invece
-    // di essere un numero opaco: è la stessa scelta che rende leggibile il
-    // verso opposto.
-    qToBigEndian<quint32>(kFlexOui & kOuiMask, out + 8);
-    const quint32 classWord = (static_cast<quint32>(kFlexInformationClass) << 16)
-        | kClassBitsPerSample32 | kClassChannelsPair | kClassIeee754;
-    qToBigEndian<quint32>(classWord, out + 12);
-
-    // I campioni, in ordine di rete. Leggerli come stanno in memoria
-    // funzionerebbe solo su una macchina big endian, e le nostre non lo sono:
-    // quel che ne uscirebbe sono numeri enormi o denormali — cioè silenzio, o
-    // rumore, in aria.
-    uchar *payload = out + 16;
+    scratch.resize(count * 2 * static_cast<int>(sizeof(float)));
+    auto* payload = reinterpret_cast<uchar*>(scratch.data());
     for (int i = 0; i < count; ++i) {
+        // Big-endian, come tutto in un VITA-49: si passa per l'intero perché
+        // i byte di un float non si scambiano altrimenti. Due canali uguali:
+        // il flusso è stereo perché il formato lo è, e mandare la voce su un
+        // canale solo darebbe metà livello.
         quint32 bits = 0;
-        const float value = samples[i];
-        std::memcpy(&bits, &value, sizeof(bits));
+        std::memcpy(&bits, &samples[i], sizeof bits);
         qToBigEndian<quint32>(bits, payload + i * 8);
         qToBigEndian<quint32>(bits, payload + i * 8 + 4);
     }
+    buildFlexDataPacket(out, VitaPacketType::IfDataWithStream, streamId, FlexClass::DaxAudio,
+                        scratch.constData(), scratch.size(), packetCount, sampleCount);
 }
 
-QByteArray buildTxAudioPacket(quint32 streamId, quint8 packetCount,
-                              const float *samples, int count)
+QByteArray buildTxAudioPacket(quint32 streamId, quint8 packetCount, quint64 sampleCount,
+                              const float* samples, int count)
 {
-    QByteArray packet;
-    buildTxAudioPacket(packet, streamId, packetCount, samples, count);
-    return packet;
+    QByteArray out;
+    QByteArray scratch;
+    buildTxAudioPacket(out, scratch, streamId, packetCount, sampleCount, samples, count);
+    return out;
 }
 
 } // namespace dsdr::hal::flex

@@ -781,7 +781,11 @@ Rectangle {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("Riconosciuta, non ancora apribile da questa versione.")
+                                // Quelle che si sanno interrogare hanno anche un
+                                // backend che le apre: si scelgono da lì.
+                                text: modelData.describable === true
+                                      ? qsTr("Si apre scegliendo il suo backend fra quelli disponibili.")
+                                      : qsTr("Riconosciuta, non ancora apribile da questa versione.")
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.textDisabled
                                 wrapMode: Text.WordWrap

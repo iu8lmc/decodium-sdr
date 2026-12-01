@@ -80,6 +80,7 @@ set(DSDR_QML_FILES
     qml/NetTcpDevicePanel.qml
     qml/ColibriDevicePanel.qml
     qml/AudiorigPanel.qml
+    qml/FlexDevicePanel.qml
     qml/IqAnalysisDialog.qml
     qml/BackendShutdownDialog.qml
     qml/AdsbDialog.qml

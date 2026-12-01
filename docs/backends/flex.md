@@ -1,245 +1,201 @@
-# FlexRadio serie 6000 — a che punto siamo
+# FlexRadio serie 6000 e 8000 — a che punto siamo
 
-**Il backend c'è, e non è mai stato provato su una radio vera.** Le due cose
-stanno insieme, e vanno lette insieme.
+**Collegamento e gestione della radio vengono da Decodium 4.0, dove sono stati
+provati su una FLEX-8600 vera fra il 28 e il 30 novembre 2026. Il flusso DAX IQ,
+che è la parte di DECODIUM SDR, non è ancora stato provato su una radio vera.**
+Le due cose stanno insieme, e vanno lette insieme.
 
-La sequenza che apre il flusso DAX IQ è scritta sulle fonti pubbliche di
-FlexRadio, ma il legame fra fetta, panadapter e canale DAX cambia fra le
-versioni maggiori del firmware. Finché qualcuno non lo prova, non si può dire
-che funzioni.
+Il codice di Decodium 4.0 (github.com/iu8lmc/Decodium-4.0-Core-Shannon,
+`src/net/flex/` al commit `a28f0551`) è dello stesso autore e sotto la stessa
+licenza GPL-3.0. Ogni file portato lo dice nella sua intestazione, con le
+modifiche fatte per entrare qui.
 
-Il modo di essere onesti, qui, non è tenerlo spento — è **farlo parlare**. Se
-la sequenza non passa, il backend dice su quale comando si è fermato e con che
-codice la radio ha risposto. Se passa e non arrivano pacchetti, lo dice pure, e
-nomina le due cause possibili — il firewall o un firmware che vuole una
-sequenza diversa — perché si risolvono in modi diversi. Non tace e non finge.
+## Che cosa viene da Decodium 4.0, e perché conta
 
-Chi ha un Flex davanti chiude la questione in dieci minuti: apre il backend,
-legge il diario, e se serve manda a mano il comando che manca con
-`flex.send`.
+Una radio vera ha corretto in tre giorni cose che le fonti pubbliche non
+dicevano. Erano sbagliate anche qui:
 
-Un FlexRadio 6000 parla due lingue insieme:
-
-| | Trasporto | Cosa passa |
+| | Prima | Adesso |
 |---|---|---|
-| **canale di comando** | TCP 4992, righe di testo | frequenze, modi, fette, stato della radio |
-| **flusso dati** | UDP, pacchetti VITA-49 | IQ, audio, panadapter, waterfall |
+| porta dei pacchetti di trasmissione | 4993 | **4991** — mandati alla 4993 partono senza errori e nessuno li ascolta |
+| forma del pacchetto di trasmissione | senza timestamp, classe ricavata dai bit (`0x03E0`) | quella di nDAX: IF Data con flusso, timestamp a conteggio di campioni, classe `0x03E3` |
+| campo «canali» nel codice di classe | `11` = IQ | `01` = IQ (complesso), `11` = due canali reali: è la lettura che torna con tutti i codici di FlexLib (`0x02E3`–`0x02E6` il DAX IQ, `0x03E3` l'audio DAX), e con quella di prima **ogni pacchetto DAX IQ con quei codici sarebbe stato scartato come illeggibile** |
+| ritmo della trasmissione | un timer del thread dell'interfaccia ogni 5 ms | un thread suo, 128 campioni ogni 5,33 ms, timer di precisione, 30 ms di riserva |
+| sorgente di trasmissione | non toccata: la radio trasmetteva il microfono | `transmit set dax=1` al PTT, rimessa com'era alla chiusura |
+| un altro programma DAX (SmartSDR DAX) | ignorato | `stream set tx=1` prende la trasmissione e la rende alla chiusura; segnalato una volta |
+| slice | nessuna: la trasmissione andava dove la radio era messa | si usa quella attiva o in trasmissione di SmartSDR, `slice tune … autopan=1` |
+| SmartSDR aperto accanto | nessuna registrazione e nessuna iscrizione: la radio non raccontava né slice né stato | ci si lega alla sua stazione da client secondario (`client bind`), che non costa un posto MultiFlex, e ci si iscrive a tutto |
+| rilevamento | nessuno: un Flex trovato restava «non apribile» | gli annunci su UDP 4992, una radio per riga nell'elenco del backend |
+| uscita in trasmissione | `xmit 0` scritto e la connessione chiusa subito | `xmit 0` e i comandi di chiusura **confermati dalla radio** prima di andarsene, anche all'uscita del programma |
 
-Il canale di comando è implementato. Del flusso dati c'è la **decodifica**, ed
-è scritta sui numeri che FlexRadio pubblica nel proprio SDK, non a memoria:
-manca la sequenza di comandi che apre un flusso IQ, che va confermata su una
-radio vera.
-
-## Quello che c'è
-
-`hal::flex::FlexClient` apre il canale di comando, fa la stretta di mano e
-raccoglie quello che la radio dice di sé. Nella finestra delle sorgenti, accanto
-a un FlexRadio trovato in rete, compare **Interroga**: apre il collegamento e
-riporta modello, soprannome, nominativo e versione di SmartSDR.
-
-Serve già. Chi ha un Flex e non sa se il problema è la rete, il firewall o il
-programma, con questo ha una risposta: dal «c'è» — che lo dice il rilevamento —
-al «ci parlo».
-
-Il collegamento si chiude dopo cinque secondi. Il Flex concede un numero finito
-di posti ai programmi collegati, e tenerne uno occupato per non riceverne
-campioni sarebbe scortese verso SmartSDR, che gira quasi sempre accanto.
-
-### Il protocollo di comando
-
-Quattro tipi di riga arrivano dalla radio, e si distinguono dal primo carattere:
+Le parti portate:
 
 ```
-V<versione>              la versione del protocollo, appena connessi
-H<handle>                l'identificativo assegnato a noi, in esadecimale
-R<seq>|<codice>|<testo>  la risposta a un nostro comando
-S<handle>|<stato>        un cambiamento di stato, non richiesto
-M<codice>|<testo>        un messaggio per l'operatore
+FlexApiClient     il canale dei comandi: stretta di mano, ruolo, ping ogni 5 s,
+                  iscrizioni, risposte attese, chiusura dopo le risposte
+FlexDiscovery     gli annunci su UDP 4992
+FlexVita          VITA-49 letto per lo standard, i pacchetti di trasmissione
+FlexVitaStream    la socket dei dati e il thread della trasmissione
+FlexNativeSend    l'invio dalla socket nativa e l'attesa di precisione
+FlexRadioControls potenza, ATU, profili, antenne, modo, meter di trasmissione
+TunerGeniusLink   il Tuner Genius XL della stazione (protocollo suo, TCP 9010)
+FlexTrace         il registro del dialogo con la radio
+FlexBackend       la slice, la trasmissione DAX, il PTT e le sue guardie
 ```
 
-E una sola va verso la radio: `C<seq>|<comando>`.
+## Il collegamento
 
-Due trappole, in un protocollo di testo che sembrerebbe impossibile da
-sbagliare:
+Ci si presenta come `DecodiumSDR`. Con una stazione GUI già collegata (SmartSDR,
+Maestro) ci si lega a lei come client secondario: le slice che si vedono sono
+quelle che l'operatore vede, e non si occupa uno dei posti MultiFlex. Se in due
+secondi non se ne fa viva nessuna, la radio è libera e si prende il ruolo GUI.
 
-- **Il codice d'errore è esadecimale.** `50000015` letto in decimale è un numero
-  plausibile, e il comando fallito sembrerebbe riuscito.
-- **I campi `chiave=valore` arrivano in ordine libero**, e il firmware ne
-  aggiunge di nuovi. Leggerli per posizione funziona fino al primo
-  aggiornamento della radio.
+La radio lascia cadere un client che non sente: si manda `ping` ogni cinque
+secondi. Se il collegamento cade lo si riprova ogni cinque secondi; il primo
+collegamento che non riesce, invece, è un errore — l'indirizzo è sbagliato o la
+radio è spenta, e riprovare in silenzio lascerebbe l'operatore ad aspettare.
 
-Entrambe hanno il loro test.
+## La slice
 
-## Il flusso dati: VITA-49
+Si usa quella attiva di SmartSDR, o quella che trasmette, o quella scelta nel
+pannello. Senza slice per quattro secondi: con una stazione GUI si chiede di
+aprirne una in SmartSDR (e si riceve lo stesso dal panadapter che c'è); con la
+radio libera se ne apre una.
 
-I pacchetti arrivano su UDP. L'intestazione è quella dello standard; quello che
-serve sapere di FlexRadio sono tre numeri, e stanno nell'SDK che il costruttore
-pubblica:
+La frequenza di trasmissione è quella della slice: `setTxFrequency` la
+sintonizza con `autopan=1`. Senza autopan, alla prima prova (cambio banda da 20
+a 80 m) la slice è uscita dal panadapter e la radio ha smesso di dire la
+frequenza.
 
-| | |
-|---|---|
-| OUI | `0x001C2D` |
-| information class | `0x534C` |
-| packet class | un **campo di bit** |
+## La ricezione: il DAX IQ — da provare su una radio vera
 
-Il terzo è la parte che conta, ed è quella che evita di indovinare. **Il codice
-di classe non è un identificativo opaco da confrontare con una tabella: è la
-descrizione del carico.** Dice quanti bit per campione, quanti canali, e se sono
-in virgola mobile IEEE-754:
-
-```
-bit 5..6   bit per campione   (3 = 32)
-bit 7..8   canali             (3 = due, cioè I e Q)
-bit 9      IEEE-754
-```
-
-Un decodificatore che lo legge non ha bisogno di sapere in anticipo che cosa gli
-arriverà: se il pacchetto dichiara un formato che non sappiamo leggere, lo salta
-e lo dice. È la differenza fra indovinare — e quando si sbaglia si consegnano
-campioni plausibili, cioè rumore che sembra una banda — e verificare.
-
-**Che non sia teoria lo dimostra FlexLib**, la libreria del costruttore: ha
-avuto per un periodo esattamente questo difetto, trattando come virgola mobile
-un flusso DAX IQ che la radio mandava in virgola fissa. Il risultato di quello
-scambio non è silenzio — sono numeri assurdi che il DSP elabora diligentemente.
-Qui i due casi si leggono entrambi, e quale sia lo dice il bit.
-
-Due dettagli che si sbagliano in silenzio, ed entrambi hanno il loro test:
-
-- **L'intestazione non è di misura fissa.** I marcatori temporali ci sono solo
-  se i bit TSI e TSF lo dicono: sette parole con, cinque senza. Darla per fissa
-  funziona finché una radio non ne manda uno senza, e allora tutti i campioni
-  scivolano di due parole restando plausibili.
-- **I float viaggiano in ordine di rete.** Leggerli com'è in memoria
-  funzionerebbe solo su una macchina big endian, e le nostre non lo sono: quel
-  che ne uscirebbe sono numeri enormi o denormali, cioè silenzio o rumore.
-
-## La sequenza che apre il flusso
-
-Quattro passi, e nessuno si indovina — sono attestati nella documentazione di
-FlexRadio e nelle risposte dei suoi tecnici:
+Lo spettro e la demodulazione sono di DECODIUM SDR, quindi dalla radio si prende
+l'IQ del panadapter e non l'audio della slice. La sequenza è scritta nella forma
+dei flussi DAX che la FLEX-8600 ha accettato (`stream create type=dax_rx
+dax_channel=…`), che è quella di FlexLib dalla versione 3:
 
 ```
 client udpport <porta>
-stream create daxiq=<canale> ip=<nostro indirizzo> port=<porta>
-display pan create x=<larghezza> y=<altezza>
-dax iq s <canale> pan=<id del pan> daxiq_rate=<velocità> client_handle=<handle>
+display pan set <pan> daxiq_channel=<n>
+stream create type=dax_iq daxiq_channel=<n>
+stream set <flusso> daxiq_rate=<24000|48000|96000|192000>
 ```
 
-L'indirizzo si dice per esteso: su una macchina con più schede di rete la radio
-non può indovinare su quale si vogliano ricevere i campioni.
+Se la radio rifiuta un passo si prova una volta la forma che DECODIUM SDR usava
+prima (`stream create daxiq=<n> ip=… port=…`, `dax iq s <n> pan=… daxiq_rate=…`),
+e `flex.status` dice quale delle due è passata. Se dopo tre secondi non arriva
+niente, il backend lo dice nominando le due cause: il firewall, o una sequenza
+diversa per questo firmware.
 
-**Il quarto passo è quello che decide la velocità**, e senza di lui il flusso
-nasce a 48 kS/s qualunque cosa si sia chiesto — con il DSP che calcolerebbe
-tutto sulla velocità sbagliata senza accorgersene. Le velocità vanno da 24 a
-192 kS/s.
+Il panadapter è quello della slice. Se è di SmartSDR lo spettro parte dal suo
+centro invece di spostarglielo, lo segue quando l'operatore lo muove, e alla
+chiusura gli si rimette il canale DAX IQ che aveva. Se è nostro, lo si toglie.
 
-## Le due forme del comando di creazione
-
-Le fonti pubbliche ne descrivono due, e non si sceglie a memoria:
-
-```
-stream create daxiq=<canale> ip=<indirizzo> port=<porta>
-stream create type=iq daxiq_channel=<canale> ip=<indirizzo> port=<porta>
-```
-
-Si prova la prima; se la radio la rifiuta si prova la seconda, una volta sola.
-Rifiutate entrambe, il problema non è la forma, e continuare a provare
-nasconderebbe la diagnosi invece di darla.
+La velocità la dice il pacchetto (i bit bassi della classe): se non è quella
+chiesta, il DSP passa a quella che arriva.
 
 ## La trasmissione
 
-La voce fa la strada opposta, e la fa con lo stesso formato: pacchetti VITA-49
-verso la **porta 4993** della radio, con il codice di classe che dichiara
-trentadue bit per campione, due canali, virgola mobile — esattamente quello che
-si legge in ricezione, costruito all'incontrario.
+```
+stream create type=dax_tx          all'apertura: il flusso, che non cambia niente
+slice set <s> tx=1                 al PTT, se la slice in uso non trasmette
+transmit set dax=1                 al PTT: l'audio viene da noi, non dal microfono
+stream set <flusso> tx=1           al PTT: la trasmissione DAX è nostra
+xmit 1 / xmit 0
+```
 
-Tre cose vanno dette con precisione, perché sono quelle che si sbagliano.
+La voce del motore TX (48 kHz) passa da un passa-basso a 24 kHz e parte in
+pacchetti da 128 campioni, duplicati sui due canali, al ritmo della radio. Il
+livello è regolabile (`Livello DAX`, di partenza metà): a fondo scala l'ALC del
+Flex comprime e sporca la trasmissione.
 
-**Il formato è a due canali e la voce è una sola.** Si duplica su entrambi.
-Mandarla su uno e lasciare l'altro a zero non dà silenzio: dà metà livello, e
-chi trasmette è l'ultimo ad accorgersene.
+Il PTT ha tre guardie:
 
-**La velocità è 24 kHz, il motore TX produce a 48**, e il dimezzamento passa da
-un passa-basso — non dal prendere un campione su due. Decimare senza filtro
-butta la banda fra 12 e 24 kHz addosso a quella che resta, e lì sopra qualcosa
-c'è sempre: il limiter in coda alla catena genera armoniche per mestiere.
-Ripiegate non si sentono come acuti, si sentono come una voce sporca.
+- **il rilascio aspetta la coda**: esce al più quello che sta nei 60 ms dopo il
+  rilascio, poi `xmit 0`; se la coda non si svuota in un secondo e mezzo, si
+  rilascia lo stesso;
+- **senza voce dal motore per sei secondi** il PTT si rilascia da sé, e lo dice;
+- **il guinzaglio**: dopo due minuti senza che nessuno abbia chiuso, si chiude.
 
-**La frequenza di trasmissione non la decide DECODIUM.** Su un Flex trasmette la
-*slice* marcata TX, e questo backend le slice non le crea né le governa: apre un
-flusso DAX IQ e un panadapter, che sono la ricezione. Mandare `slice tune` a una
-slice altrui vorrebbe dire spostare la frequenza di SmartSDR aperto accanto, che
-su queste radio è il caso normale. Quindi `setTxFrequency` **non manda niente**,
-e lo scrive nel diario invece di far credere il contrario. Chi preme PTT
-trasmette dove la radio è messa.
+E se la radio torna in ricezione da sé (il suo timeout, o l'operatore in
+SmartSDR) il PTT di DECODIUM SDR scende con lei invece di restare «su».
 
-### Il guinzaglio
+## Il pannello
 
-`xmit 1` è l'unica riga di tutto il programma che manda una radio in aria, e la
-regola qui è più stretta che altrove: **niente può lasciare il trasmettitore
-inserito.**
+`FlexDevicePanel` mostra il collegamento, il flusso IQ, e i controlli che
+contano per un client che demodula da sé: canale DAX IQ, slice preferita,
+antenne, WNB, modo della slice (che decide come va in aria la voce), potenza,
+potenza di accordo, livello DAX, profilo TX, compressore e processore, ATU, le
+misure mentre si trasmette, e il Tuner Genius XL. Filtri, AGC e riduzioni di
+rumore della slice non ci sono: riguardano l'audio della slice, che qui non si
+ascolta.
 
-- Se cade il canale di comando mentre si trasmette, il PTT si rilascia subito —
-  senza aspettare niente, perché si sa già che il `xmit 0` non arriverebbe.
-- Se nessuno chiude la trasmissione entro **due minuti**, la chiude il
-  temporizzatore, e lo dice. Non è un caso da manuale: è quello che succede
-  quando il programma si impianta o la rete cade, e una portante lasciata in
-  frequenza non se ne va da sola.
-- `close()` rilascia il PTT prima di ogni altra cosa.
-- Il PTT si rifiuta se il flusso audio di trasmissione non si è aperto: una
-  portante muta occupa la frequenza e non se ne accorge nessuno tranne i vicini.
+## Rilevamento e indirizzi
 
-### Che cosa è verificato e che cosa no
+Il backend ascolta gli annunci su UDP 4992 per due secondi e mezzo e mette in
+elenco ogni radio sentita. Due variabili d'ambiente:
 
-Il pacchetto che mandiamo alla radio viene **riletto dal decodificatore che
-legge quelli che la radio manda a noi**: se le due metà non si parlano, il
-difetto è nostro e non del firmware. È l'unica parte che si può stabilire senza
-avere l'apparato, ed è verificata (`tst_flex_protocol`).
+- `DSDR_FLEX_ADDRESS=indirizzo[:porta]` — una radio che gli annunci non
+  raggiungono (VPN, rete instradata), o una radio simulata;
+- `DSDR_FLEX_NO_DISCOVERY=1` — non ascolta. La conformance suite la usa:
+  apre il primo device di ogni backend e ci prova il PTT, e nessuno deve poter
+  mandare in aria il Flex di casa lanciando i test.
 
-Quello che resta da provare su una radio vera è il comando che apre il flusso —
-anche qui le fonti ne descrivono due forme, `stream create type=dax_tx` e
-`dax tx 1`, e valgono le stesse regole della ricezione: si prova la prima, e se
-viene rifiutata la seconda, una volta sola.
+Per vedere l'applicazione collegarsi senza un Flex c'è la radio finta delle
+prove, da lanciare a mano (si costruisce con i test):
 
-## Quello che manca ancora
+```sh
+./build/bin/flex_fake_radio --host 127.0.0.2
+DSDR_FLEX_ADDRESS=127.0.0.2 ./build/bin/decodium-sdr --backend flex --auto-connect
+```
 
-- **Provare tutto su una radio vera.** Ricezione e trasmissione: è la sola cosa
-  che manca, e nessun test la sostituisce.
-- **Il DAX Audio** — i canali audio demodulati per fetta — non è affrontato:
-  qui si prende l'IQ e si demodula da questa parte, con tutta la catena della
-  SPEC-003.
-- **Le slice**, che sono il modo in cui un Flex governa frequenza e modo di
-  trasmissione. Finché non ci sono, la trasmissione segue la radio.
-
-## Nel frattempo, un Flex si usa già
-
-Non da questo backend, ma da `audiorig`: SmartSDR espone i canali DAX come
-dispositivi audio del sistema, quindi si sceglie il DAX RX come ingresso e si
-prende il CAT dalla porta seriale di SmartSDR o da un `rigctld`. Si perde la
-banda larga — si ascolta la passata della fetta, non lo spettro completo — ma
-frequenza, modo e tutto lo studio audio funzionano.
+Un indirizzo di loopback diverso da 127.0.0.1 tiene le porte vere lontane da un
+SmartSDR o da un'altra radio finta sulla stessa macchina. Manda DAX IQ con tre
+portanti e risponde a slice, controlli e trasmissione; non dice niente di come
+si comporti una radio vera.
 
 ## Diagnosi
 
-`nativeCommand("flex.status")` restituisce il passo raggiunto, i pacchetti e i
-campioni arrivati, i buchi nel contatore VITA, la porta UDP e se è stata usata
-la forma alternativa del comando. Dal lato trasmissione: se il flusso si è
-aperto, quanti pacchetti sono partiti, se si è in aria, e la frequenza TX che il
-client ha chiesto — quella che non viene mandata alla radio.
+Il registro del dialogo con la radio è `decodium-sdr-flex.log` nella cartella
+dati dell'utente: ogni comando, ogni riga che torna, ogni decisione presa, con
+l'ora al millesimo. A 4 MB tiene l'inizio e continua in
+`decodium-sdr-flex-recent.log`. Per la prima prova su una radio vera è la cosa
+da riportare.
 
-`nativeCommand("flex.send", {command})` manda una riga a mano sul canale di
-comando: è così che si chiude la parte di sequenza che non abbiamo potuto
-verificare, senza ricompilare niente.
+- `flex.status`: collegamento, slice, passo del DAX IQ, panadapter, pacchetti
+  arrivati e persi, flussi, PTT, livello DAX, percorso del registro;
+- `flex.send {command}`: una riga a mano sul canale di comando, senza
+  ricompilare;
+- `flex.controls`, `flex.controls.*`, `flex.tuner`, `flex.tuner.*`: il pannello.
+
+## Che cosa è verificato e che cosa no
+
+Verificato senza radio, contro una radio finta che risponde come la FLEX-8600
+(`tst_flex_backend`): legame a SmartSDR, sequenza del DAX IQ e forma
+precedente, campioni nel ring, centro del panadapter, trasmissione alla porta
+dati al ritmo della radio con il tono che passa, guardie del PTT, chiusura che
+rende la radio com'era. I pacchetti, le righe e i codici di classe hanno i loro
+test (`tst_flex_protocol`), i controlli e il Tuner Genius XL i loro, portati da
+Decodium 4.0 (`tst_flex_controls`, `tst_tunergenius`).
+
+Verificato su una radio vera, in Decodium 4.0: tutto il collegamento e la
+gestione, la trasmissione DAX.
+
+**Da provare su una radio vera: il DAX IQ.** È la sola cosa che manca, e nessun
+test la sostituisce.
 
 ## Dove guardare nel codice
 
 ```
 src/hal/backends/flex/
-    FlexProtocol.h/.cpp   le righe, pure e statiche
-    FlexClient.h/.cpp     il canale di comando su TCP 4992
-    FlexVita.h/.cpp       VITA-49 nei due versi: si legge e si costruisce
-    FlexBackend.h/.cpp    la sequenza, il flusso, il PTT e il suo guinzaglio
-src/hal/RadioScout.h      il rilevamento, condiviso con le altre famiglie
-tests/hal/tst_flex_protocol.cpp
+    FlexApiClient     FlexDiscovery     FlexTrace         (da Decodium 4.0)
+    FlexVita          FlexVitaStream    FlexNativeSend    (da Decodium 4.0, adattati all'IQ)
+    FlexRadioControls TunerGeniusLink                     (da Decodium 4.0)
+    FlexProtocol      i comandi del DAX IQ e gli identificativi
+    FlexClient        la sonda «Interroga» del RadioScout
+    FlexBackend       la slice, il DAX IQ, la trasmissione, il PTT
+src/app/qml/FlexDevicePanel.qml
+tests/hal/tst_flex_protocol.cpp  tst_flex_backend.cpp
+tests/hal/tst_flex_controls.cpp  tst_tunergenius.cpp  tunergenius_fake.h
+tests/hal/FlexFakeRadio.h  flex_fake_radio.cpp   la radio finta
 ```
