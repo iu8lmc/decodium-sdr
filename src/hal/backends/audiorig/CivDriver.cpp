@@ -34,7 +34,8 @@ CivDriver::~CivDriver()
 QList<int> CivDriver::candidateBaudRates() const
 {
     // 19200 è il predefinito dell'IC-7300 e di gran parte delle Icom recenti;
-    // 115200 lo impostano quelli che usano il CI-V per i dati.
+    // 115200 lo impostano quelli che usano il CI-V per i dati, ed è l'unica
+    // velocità a cui risponde il Xiegu G7250.
     return {19200, 115200, 9600, 38400, 4800};
 }
 
@@ -44,10 +45,31 @@ QList<quint8> CivDriver::candidateAddresses()
             0x98,   // IC-7610
             0x8E,   // IC-7851 / IC-7850
             0xA2,   // IC-9700
-            0xA4,   // IC-705
+            0xA4,   // IC-705, e di fabbrica Xiegu X6100 / X6200
             0x7A,   // IC-9100
             0x60,   // IC-7600
-            0x88};  // IC-7100
+            0x88,   // IC-7100, e di fabbrica Xiegu G90
+            0x70};  // Xiegu X108G / X5105
+}
+
+int CivDriver::xieguModelIdFromReply(const QByteArray &reply)
+{
+    // FE FE E0 <radio> 1D 19 <hi> <lo> FD
+    if (reply.size() < 9)
+        return -1;
+    if (static_cast<quint8>(reply.at(4)) != 0x1D || static_cast<quint8>(reply.at(5)) != 0x19)
+        return -1;
+    return (static_cast<quint8>(reply.at(6)) << 8) | static_cast<quint8>(reply.at(7));
+}
+
+QString CivDriver::xieguModelName(int modelId)
+{
+    switch (modelId) {
+    case 0x7250: return QStringLiteral("Xiegu G7250");
+    case 0x6200: return QStringLiteral("Xiegu X6200");
+    default:     break;
+    }
+    return QString();
 }
 
 QString CivDriver::modelFromAddress(quint8 address)
@@ -241,6 +263,18 @@ bool CivDriver::findAddress()
         const QByteArray reply = ask(QByteArray(1, char(0x03)), 150);
         if (reply.size() >= 6 && static_cast<quint8>(reply.at(4)) == 0x03) {
             m_model = modelFromAddress(address);
+            // Una Xiegu risponde anche al primo indirizzo provato: senza
+            // questa domanda un G7250 si presenterebbe come IC-7300.
+            QByteArray who;
+            who.append(char(0x1D));
+            who.append(char(0x19));
+            const int xiegu = xieguModelIdFromReply(ask(who, 150));
+            if (xiegu >= 0) {
+                const QString name = xieguModelName(xiegu);
+                m_model = name.isEmpty()
+                    ? QStringLiteral("Xiegu (modello %1)").arg(QString::number(xiegu, 16))
+                    : name;
+            }
             m_error.clear();
             return true;
         }

@@ -26,6 +26,7 @@ private slots:
     void theAddressNamesTheModel();
     void everyModeSurvivesTheRoundTrip();
     void theDataModesStayOnSideband();
+    void aXieguSaysWhoItIs();
 };
 
 void TestCiv::aFrequencyGoesOutLeastSignificantFirst()
@@ -142,6 +143,32 @@ void TestCiv::theDataModesStayOnSideband()
 
     // Un codice che non conosciamo non deve produrre un modo a caso.
     QCOMPARE(CivDriver::modeFromCode(0x7F), DemodMode::Usb);
+}
+
+void TestCiv::aXieguSaysWhoItIs()
+{
+    // Le Xiegu rispondono a qualunque indirizzo: chi sono lo dice `1D 19`,
+    // con il numero del modello in due byte. Senza, un G7250 risponderebbe al
+    // primo indirizzo provato e si presenterebbe come IC-7300.
+    const QByteArray g7250 = QByteArray::fromHex("fefee0941d197250fd");
+    QCOMPARE(CivDriver::xieguModelIdFromReply(g7250), 0x7250);
+    QCOMPARE(CivDriver::xieguModelName(0x7250), QStringLiteral("Xiegu G7250"));
+    QCOMPARE(CivDriver::xieguModelIdFromReply(QByteArray::fromHex("fefee0a41d196200fd")), 0x6200);
+    QCOMPARE(CivDriver::xieguModelName(0x6200), QStringLiteral("Xiegu X6200"));
+    QVERIFY(CivDriver::xieguModelName(0x1234).isEmpty());
+
+    // Una Icom rifiuta il comando (FA): non è una Xiegu.
+    QCOMPARE(CivDriver::xieguModelIdFromReply(QByteArray::fromHex("fefee0a4fafd")), -1);
+    // Una risposta a un altro comando nemmeno.
+    QCOMPARE(CivDriver::xieguModelIdFromReply(QByteArray::fromHex("fefee094030000071401fd")), -1);
+    // Troncata.
+    QCOMPARE(CivDriver::xieguModelIdFromReply(QByteArray::fromHex("fefee0941d19fd")), -1);
+
+    // Gli indirizzi di fabbrica delle Xiegu sono fra quelli provati.
+    const QList<quint8> addresses = CivDriver::candidateAddresses();
+    QVERIFY(addresses.contains(quint8(0x70)));
+    QVERIFY(addresses.contains(quint8(0x88)));
+    QVERIFY(addresses.contains(quint8(0xA4)));
 }
 
 QTEST_MAIN(TestCiv)

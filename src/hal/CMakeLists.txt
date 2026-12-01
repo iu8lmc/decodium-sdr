@@ -283,6 +283,20 @@ if(DSDR_BACKEND_RTLSDR AND DSDR_BUILT_AUDIORIG)
     list(APPEND DSDR_HAL_DEFINES DSDR_BACKEND_RTLCAT)
 endif()
 
+# Il Xiegu G7250: IQ dalla LAN, CI-V e audio dalla USB del pannello. Il CI-V e
+# l'uscita audio sono quelli di audiorig, quindi esiste solo se audiorig e'
+# stato costruito davvero.
+if(DSDR_BACKEND_XIEGU AND DSDR_BUILT_AUDIORIG)
+    list(APPEND DSDR_HAL_SOURCES
+        backends/xiegu/XieguLan.h
+        backends/xiegu/XieguLan.cpp
+        backends/xiegu/XieguBackend.h
+        backends/xiegu/XieguBackend.cpp
+    )
+    list(APPEND DSDR_HAL_DEFINES DSDR_BACKEND_XIEGU)
+    set(DSDR_HAL_NEEDS_NETWORK ON)
+endif()
+
 add_library(dsdr_hal STATIC ${DSDR_HAL_SOURCES})
 
 target_compile_definitions(dsdr_hal PUBLIC ${DSDR_HAL_DEFINES})

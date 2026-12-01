@@ -44,6 +44,11 @@ TestCase {
     }
 
     Component {
+        id: xieguPanel
+        XieguDevicePanel {}
+    }
+
+    Component {
         id: panelHost
         BackendPanelHost {}
     }
@@ -62,6 +67,19 @@ TestCase {
         compare(panel.sliceReady, false)
         compare(panel.listOf(""), [])
         compare(panel.listOf("ANT1,ANT2"), ["ANT1", "ANT2"])
+    }
+
+    function test_xiegu_panel_survives_empty_commands() {
+        const panel = createTemporaryObject(xieguPanel, testCase, { width: 300 })
+        verify(panel !== null, "XieguDevicePanel non istanziato")
+        verify(panel.height > 0, "pannello Xiegu di altezza nulla")
+        verify(panel.title.length > 0, "titolo mancante")
+        // Senza radio lo stato è vuoto ma definito, e niente si dichiara pronto.
+        verify(panel.status !== undefined)
+        verify(panel.outputs !== undefined)
+        compare(panel.iqFlowing, false)
+        compare(panel.catOpen, false)
+        compare(panel.outputIndex("nessuna"), -1)
     }
 
     function test_soapy_panel_survives_empty_commands() {

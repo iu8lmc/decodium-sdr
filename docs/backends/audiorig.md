@@ -50,7 +50,7 @@ connessione.
 | Driver | Radio | Protocollo |
 |---|---|---|
 | `newcat` | Yaesu FT-991A, FT-891, FT-710, FT-DX10 | comandi ASCII chiusi da `;` |
-| `civ` | Icom IC-7300, IC-7610, IC-7851, IC-9700, IC-705 | telai binari su bus |
+| `civ` | Icom IC-7300, IC-7610, IC-7851, IC-9700, IC-705; Xiegu G7250, X6200 (riconosciute con `1D 19`) | telai binari su bus |
 | `rigctld` | qualunque radio raggiungibile via rigctl in rete | testo su TCP |
 
 ## Il driver `rigctld` (CAT in rete)

@@ -160,6 +160,17 @@ if(DSDR_BACKEND_FLEX)
         LIBRARIES dsdr::hal Qt6::Network)
 endif()
 
+if(DSDR_BACKEND_XIEGU AND DSDR_BUILT_AUDIORIG)
+    # Il G7250 contro un G7250 finto: sintonia e IQ in rete, CI-V con un
+    # driver finto al posto della seriale, PTT e le sue guardie.
+    dsdr_add_test(tst_xiegu
+        SOURCES tst_xiegu.cpp XieguFakeRadio.h
+        LIBRARIES dsdr::hal Qt6::Network)
+    # La stessa radio finta, lato rete, da lanciare a mano (docs/backends/xiegu.md).
+    add_executable(xiegu_fake_radio xiegu_fake_radio.cpp XieguFakeRadio.h)
+    target_link_libraries(xiegu_fake_radio PRIVATE dsdr::hal Qt6::Network)
+endif()
+
 if(DSDR_BACKEND_DEMO)
     dsdr_add_test(tst_demo_signal
         SOURCES tst_demo_signal.cpp

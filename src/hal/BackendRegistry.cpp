@@ -43,6 +43,10 @@
 #include "hal/backends/hermes/HermesBackend.h"
 #endif
 
+#ifdef DSDR_BACKEND_XIEGU
+#include "hal/backends/xiegu/XieguBackend.h"
+#endif
+
 namespace dsdr::hal {
 
 BackendRegistry &BackendRegistry::instance()
@@ -224,6 +228,18 @@ void registerBuiltinBackends()
                                    "Panadattatore ancorato al VFO, largo quanto la "
                                    "passata.")},
         [](QObject *parent) -> IRadioBackend * { return new AudiorigBackend(parent); });
+#endif
+
+#ifdef DSDR_BACKEND_XIEGU
+    BackendRegistry::instance().registerBackend(
+        BackendInfo{QStringLiteral("xiegu"),
+                    QStringLiteral("Xiegu G7250 (rete + CI-V)"),
+                    QStringLiteral("Spettro IQ di 48 kHz dalla porta di rete del corpo "
+                                   "radio, frequenza, modo e PTT in CI-V e trasmissione "
+                                   "dalla scheda audio USB del pannello. Il protocollo di "
+                                   "rete non è pubblicato da Xiegu, e niente è ancora "
+                                   "stato provato su un G7250 vero.")},
+        [](QObject *parent) -> IRadioBackend * { return new XieguBackend(parent); });
 #endif
 
     // Gli altri backend si aggiungono qui, uno per fase (§9). Ogni blocco è
