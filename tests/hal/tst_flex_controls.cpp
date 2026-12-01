@@ -41,7 +41,15 @@ struct Bench {
         controls.setSlice(0, slice);
     }
 
-    void settle() { QTest::qWait(120); }
+    // Tre intervalli di invio, e poi fino a che non resta niente in coda: su
+    // macOS in CI il timer da 40 ms poteva non scattare entro i 120 ms, e il
+    // valore rifiutato restava sul pannello perché alla radio non era ancora
+    // arrivato.
+    void settle()
+    {
+        QTest::qWait(120);
+        QTRY_VERIFY_WITH_TIMEOUT(!controls.hasPendingCommands(), 5000);
+    }
 };
 
 } // namespace

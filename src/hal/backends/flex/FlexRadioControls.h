@@ -89,6 +89,8 @@ public:
     bool metersWanted() const { return m_metersWanted; }
     void setMetersWanted(bool on);
     QString lastError() const { return m_lastError; }
+    // Ci sono valori trascinati non ancora mandati alla radio.
+    bool hasPendingCommands() const { return !m_pendingOrder.isEmpty(); }
 
     // Un'opzione della slice ("nb", "nb_level", "agc_mode", "rit_freq"...).
     // Restituisce falso se il nome non e' in lista o il valore non e' ammesso.
