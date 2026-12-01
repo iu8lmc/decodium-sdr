@@ -300,6 +300,8 @@ void XieguBackend::startLink()
     connect(link, &XieguLanLink::failed, this, [this](const QString &message) {
         reportError(BackendError::Code::TransportError, message, true);
     });
+    connect(link, &XieguLanLink::started, this, [this](quint16 port) { m_iqPort = port; });
+    m_iqPort = 0;
     m_link = link;
     m_linkThread = thread;
     thread->start();
@@ -696,6 +698,7 @@ QVariantMap XieguBackend::status() const
     s.insert(QStringLiteral("radioTransmitting"), m_radioTransmitting);
     s.insert(QStringLiteral("ptt"), m_ptt);
     s.insert(QStringLiteral("swapIq"), m_swapIq);
+    s.insert(QStringLiteral("iqPort"), m_iqPort);
     const XieguLanLink *link = m_link.data();
     const quint64 packets = link ? link->packets() : 0;
     const qint64 sinceIq = link ? link->msSinceLastPacket() : -1;

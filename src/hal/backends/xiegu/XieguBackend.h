@@ -131,6 +131,7 @@ private:
     bool m_swapIq = false;
     quint16 m_radioPort = 0;
     quint16 m_localPort = 0;
+    quint16 m_iqPort = 0;        ///< quella su cui il socket ascolta davvero
 
     // Piano dati RX.
     QPointer<QThread> m_linkThread;

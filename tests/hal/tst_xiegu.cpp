@@ -433,44 +433,35 @@ private slots:
 
     void datagramsFromAnotherAddressAreNotIq()
     {
-        Bench b;
-        b.lan.streaming = false;
-        QVERIFY(b.start());
-        QTRY_VERIFY_WITH_TIMEOUT(!b.lan.tunes.isEmpty(), 3000);
-        // Il backend ascolta su una porta qualunque: la si legge dalla sintonia
-        // arrivata alla radio finta, che risponde al mittente.
-        QUdpSocket stranger;
-        QVERIFY(stranger.bind(QHostAddress(QStringLiteral("127.0.0.2")), 0));
-        // La porta del backend non è esposta: la si scopre facendogli mandare
-        // una sintonia a un socket nostro.
-        QUdpSocket spy;
-        QVERIFY(spy.bind(QHostAddress::LocalHost, 0));
-        b.backend.close();
-        b.backend.setLanPorts(spy.localPort(), 0);
+        // La radio sta a 127.0.0.2: quello che arriva da 127.0.0.1 non è suo.
+        // Su macOS 127.0.0.2 non esiste se non lo si configura, e lì si prova
+        // solo il rifiuto.
+        XieguBackend backend;
+        backend.setLanPorts(kRadioCommandPort, 0);
         DeviceDescriptor device;
         device.backendId = QStringLiteral("xiegu");
         device.deviceId = QStringLiteral("g7250@prova");
-        device.extra.insert(QStringLiteral("lanAddress"), QStringLiteral("127.0.0.1"));
+        device.extra.insert(QStringLiteral("lanAddress"), QStringLiteral("127.0.0.2"));
         device.extra.insert(QStringLiteral("audioOutput"), QStringLiteral("none"));
-        b.backend.open(device);
-        b.backend.setCenterFrequency(14'074'000);
-        QTRY_VERIFY_WITH_TIMEOUT(spy.hasPendingDatagrams(), 3000);
-        QHostAddress from;
-        quint16 backendPort = 0;
-        QByteArray tune(64, '\0');
-        spy.readDatagram(tune.data(), tune.size(), &from, &backendPort);
-        QVERIFY(backendPort != 0);
+        backend.open(device);
+        const auto status = [&] {
+            return backend.nativeCommand(QStringLiteral("xiegu.status"), {}).toMap();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(status().value(QStringLiteral("iqPort")).toUInt() > 0, 3000);
+        const auto port = static_cast<quint16>(status().value(QStringLiteral("iqPort")).toUInt());
 
-        stranger.writeDatagram(QByteArray(kIqPayloadBytes, '\x10'), QHostAddress::LocalHost,
-                               backendPort);
-        QTRY_VERIFY_WITH_TIMEOUT(b.backend.nativeCommand(QStringLiteral("xiegu.status"), {})
-                                         .toMap().value(QStringLiteral("iqForeign")).toULongLong()
-                                     == 1,
-                                 3000);
-        QCOMPARE(b.backend.iqStream()->available(), std::size_t(0));
-        // Dalla radio sì.
-        spy.writeDatagram(QByteArray(kIqPayloadBytes, '\0'), QHostAddress::LocalHost, backendPort);
-        QTRY_COMPARE_WITH_TIMEOUT(b.backend.iqStream()->available(),
+        QUdpSocket stranger;
+        QVERIFY(stranger.bind(QHostAddress::LocalHost, 0));
+        stranger.writeDatagram(QByteArray(kIqPayloadBytes, '\x10'), QHostAddress::LocalHost, port);
+        QTRY_COMPARE_WITH_TIMEOUT(status().value(QStringLiteral("iqForeign")).toULongLong(),
+                                  quint64(1), 3000);
+        QCOMPARE(backend.iqStream()->available(), std::size_t(0));
+
+        QUdpSocket radio;
+        if (!radio.bind(QHostAddress(QStringLiteral("127.0.0.2")), 0))
+            QSKIP("127.0.0.2 non è configurato su questa macchina: provato solo il rifiuto");
+        radio.writeDatagram(QByteArray(kIqPayloadBytes, '\0'), QHostAddress::LocalHost, port);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.iqStream()->available(),
                                   std::size_t(kIqPairsPerPacket * 2), 3000);
     }
 
