@@ -4,6 +4,13 @@ Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 
 ## [Non rilasciato]
 
+## [1.2.9] «Ibuka» — 2026-12-02
+
+> Dopo Hertz viene la I. Masaru **Ibuka**, cofondatore di Sony, nel 1955 portò
+> sul mercato la TR-55, la prima radio a transistor giapponese: la radio che
+> sta in una mano. Per la release di una radio compatta da 100 W, lo Xiegu
+> G7250.
+
 ### Aggiunto
 
 - **Xiegu G7250** (backend `xiegu`). Lo spettro arriva dalla porta di rete del
