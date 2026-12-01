@@ -509,10 +509,15 @@ void FlexBackend::onApiDisconnected()
         reportError(BackendError::Code::TransportError,
                     tr("Il FlexRadio ha chiuso il canale di comando: riprovo ogni %1 secondi.")
                         .arg(kReconnectMs / 1000));
-    } else {
+    } else if (m_state != BackendState::Error) {
         m_open = false;
         setState(BackendState::Idle);
         setStatusText(tr("Non collegato"));
+    } else {
+        // Il primo collegamento è fallito e l'errore è già stato dato. Su
+        // macOS il socket rifiutato si chiude anche con «disconnected», e
+        // passare a Idle cancellava l'errore che l'interfaccia deve vedere.
+        m_open = false;
     }
 }
 
