@@ -327,11 +327,20 @@ private slots:
         QCOMPARE(int(first.type), int(VitaPacketType::IfDataWithStream));
         QCOMPARE(first.payloadBytes, 128 * 8);
 
-        // Il tono passa, al livello del guadagno DAX TX (metà, di partenza);
-        // nessun ripiegamento della banda alta.
+        // Il tono passa, al livello del guadagno DAX TX (metà, di partenza).
+        // Si misura sulla finestra di 0,1 s migliore, non sulla media: su un
+        // runner lento (macOS in CI) il timer che fa da motore resta indietro,
+        // la radio riceve giustamente silenzio in quei tratti, e la media
+        // scendeva sotto la soglia senza dire niente del guadagno.
         const std::vector<float> mono = monoFromTxPackets(packets);
-        const double tone = toneAmplitude(mono, 1000.0, 24000.0, 2400);
-        QVERIFY2(tone > 0.15 && tone < 0.35, qPrintable(QString::number(tone)));
+        constexpr size_t kWindow = 2400;
+        double tone = 0.0;
+        for (size_t start = 0; start + kWindow <= mono.size(); start += kWindow / 2) {
+            const std::vector<float> window(mono.begin() + static_cast<std::ptrdiff_t>(start),
+                                            mono.begin() + static_cast<std::ptrdiff_t>(start + kWindow));
+            tone = std::max(tone, toneAmplitude(window, 1000.0, 24000.0));
+        }
+        QVERIFY2(tone > 0.2 && tone < 0.3, qPrintable(QString::number(tone)));
         backend.close();
     }
 
