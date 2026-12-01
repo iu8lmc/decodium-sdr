@@ -76,6 +76,18 @@ public:
     /// Costruisce un comando completo, preambolo e chiusura compresi.
     static QByteArray buildFrame(quint8 radioAddress, const QByteArray &payload);
 
+    /// Le Xiegu (X6200, G7250) rispondono a qualunque indirizzo e lo
+    /// rimandano indietro, quindi dall'indirizzo non si sa chi sono: lo dice
+    /// il comando Xiegu `1D 19`, che risponde con il numero del modello in due
+    /// byte (`72 50` per il G7250). Una Icom lo rifiuta con FA.
+    ///
+    /// Il numero dalla risposta completa (telaio intero), o −1 se non è una
+    /// risposta a `1D 19`.
+    static int xieguModelIdFromReply(const QByteArray &reply);
+
+    /// Il nome di un modello Xiegu dal suo numero, vuoto se non lo conosciamo.
+    static QString xieguModelName(int modelId);
+
 private:
     /// Apre la porta con la configurazione scelta. Separata dal resto perché
     /// la sonda la chiama una volta e poi cambia solo la velocità.

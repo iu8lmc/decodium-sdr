@@ -4,6 +4,27 @@ Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 
 ## [Non rilasciato]
 
+### Aggiunto
+
+- **Xiegu G7250** (backend `xiegu`). Lo spettro arriva dalla porta di rete del
+  corpo radio: IQ a 48 kS/s su UDP 50001, sintonia sulla 50002. Frequenza, modo
+  e PTT passano in CI-V dalla USB del pannello, a 115200 baud. La trasmissione
+  manda l'audio alla scheda audio USB del pannello, e la radio modula. Il VFO è
+  della radio, e lo spettro lo segue. Il PTT ha le guardie del Flex: si rilascia
+  dopo 6 s senza voce e comunque dopo 2 minuti, scende se la radio torna in
+  ricezione o se il CI-V si perde. Il pannello «XIEGU G7250» ha l'indirizzo di
+  rete, lo scambio di I e Q, l'uscita audio e il promemoria del DIG-ON.
+  **Niente è provato su un G7250 vero.** Xiegu non ha pubblicato il protocollo
+  di rete, che viene da chi l'ha ricostruito
+  (xiegu-g7250-open-control, MIT): da lì si sono presi i fatti, non il codice.
+  Le prove girano contro un G7250 finto (`tst_xiegu`, e `xiegu_fake_radio` da
+  lanciare a mano). Cosa provare per primo, e come: `docs/backends/xiegu.md`.
+- **CI-V: le Xiegu si riconoscono.** Rispondono a qualunque indirizzo, quindi
+  un G7250 si sarebbe presentato come IC-7300. Ora, trovato l'indirizzo, il
+  driver chiede `1D 19`, il comando Xiegu che dice il modello: G7250 e X6200 si
+  presentano col loro nome anche nel backend `audiorig`. Fra gli indirizzi
+  provati c'è anche 0x70 (X108G, X5105).
+
 ## [1.2.8] «Hertz» — 2026-12-01
 
 > Dopo Goldsmith viene la H. Heinrich **Hertz**, fra il 1886 e il 1888,

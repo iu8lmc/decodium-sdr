@@ -28,6 +28,10 @@ option(DSDR_BACKEND_FLEX_PROBE "Canale di comando SmartSDR (metà di RF-04)"    
 # possibili. Non tace, non finge, e chi ha un Flex davanti ha nel registro
 # decodium-sdr-flex.log tutto quello che serve a chiudere la questione.
 option(DSDR_BACKEND_FLEX    "Backend FlexRadio SmartSDR (RF-04)"                ON)
+# Il Xiegu G7250: IQ dalla porta LAN del corpo radio, CI-V e trasmissione
+# audio dalla USB del pannello. Il protocollo di rete non e' pubblicato e
+# nessuna parte e' stata provata su un G7250 vero (docs/backends/xiegu.md).
+option(DSDR_BACKEND_XIEGU   "Backend Xiegu G7250 (LAN IQ + CI-V)"               ON)
 option(DSDR_BACKEND_TCI     "Backend TCI / SunSDR (RF-05)"                      OFF)
 option(DSDR_BACKEND_KIWI    "Backend KiwiSDR (RF-06)"                           OFF)
 option(DSDR_BACKEND_HAMLIB  "Bridge CAT Hamlib (RF-08)"                         OFF)
@@ -239,7 +243,7 @@ function(dsdr_print_configuration)
     # sapere se un backend c'è — è successo con audiorig sparito dalla 1.1.3, e
     # questa riga diceva di sì tacendo.
     message(STATUS "  Backend attivi  :")
-    foreach(be DEMO SOAPY RTLSDR NETTCP HERMES COLIBRI IQFILE AUDIORIG FLEX FLEX_PROBE
+    foreach(be DEMO SOAPY RTLSDR NETTCP HERMES COLIBRI IQFILE AUDIORIG FLEX FLEX_PROBE XIEGU
                HPSDR DLINK TCI KIWI HAMLIB)
         if(DSDR_BACKEND_${be})
             message(STATUS "      • ${be}")
