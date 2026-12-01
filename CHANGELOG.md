@@ -4,6 +4,28 @@ Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 
 ## [Non rilasciato]
 
+## [1.2.8] «Hertz» — 2026-12-01
+
+> Dopo Goldsmith viene la H. Heinrich **Hertz**, fra il 1886 e il 1888,
+> costruì sullo stesso tavolo un trasmettitore a scintilla e l'anello che ne
+> riceveva le onde: la prima volta che onde radio furono prodotte e ricevute
+> di proposito. Per la release
+> in cui DECODIUM SDR si collega a una FlexRadio in tutte e due le direzioni,
+> non c'era un nome più adatto.
+
+È la prima release pubblicata qui dopo la 1.2.5 «Goldsmith», e comprende anche
+le 1.2.6 e 1.2.7 di elisir80 (uscite là con il nome «Baird»): il profilo CAT
+dell'RTL-SDR che dichiara da sé la porta seriale, e i decoder di ricezione
+sperimentali — ADS-B, APRS, POCSAG, AIS, ACARS e VDL Mode 2, NAVTEX e DSC, VOR
+e SELCAL. Il VOR è sperimentale e **non va usato per la navigazione**.
+
+### Cambiato
+
+- **Pacchetto Windows su UCRT64.** MSYS2 non costruisce più Qt Multimedia e
+  Qt SerialPort per MINGW64, e senza di loro la CI di Windows si fermava
+  all'installazione delle dipendenze. Il pacchetto ora si costruisce su
+  UCRT64, con Qt 6.12; il runtime C è quello di Windows 10 e 11.
+
 ### FlexRadio: collegamento e gestione da Decodium 4.0
 
 Il codice FlexRadio di Decodium 4.0 — provato su una FLEX-8600 vera fra il 28 e

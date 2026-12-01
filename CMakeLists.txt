@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(decodium-sdr
-    VERSION 1.2.7
+    VERSION 1.2.8
     DESCRIPTION "DECODIUM SDR — client SDR universale dell'ecosistema DECODIUM"
     HOMEPAGE_URL "https://decodium.it"
     # Il C serve a RNNoise, che è l'unico codice C del progetto: senza,
@@ -30,7 +30,11 @@ project(decodium-sdr
 # Fessenden, Armstrong… La lettera è il numero d'ordine, e non si salta.
 # È metadato di release, non una preferenza di chi compila: lasciarlo in cache
 # farebbe sopravvivere il nome della versione precedente a un aggiornamento.
-set(DSDR_VERSION_NAME "Baird")
+#
+# Le release di iu8lmc/decodium-sdr vanno da Armstrong (1.2.0) a Goldsmith
+# (1.2.5); «Baird» è il nome che elisir80 ha dato alle sue 1.2.6 e 1.2.7.
+# Dopo la G viene la H: Heinrich **Hertz**, 1.2.8.
+set(DSDR_VERSION_NAME "Hertz")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
