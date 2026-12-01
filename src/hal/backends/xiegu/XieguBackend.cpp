@@ -321,9 +321,12 @@ void XieguBackend::stopLink()
         disconnect(link, nullptr, this, nullptr);
         // Fermo e senza gestore prima che l'oggetto muoia: un datagramma in
         // arrivo non deve più scrivere nel ring di un backend chiuso.
-        QMetaObject::invokeMethod(link, [link] {
-            link->stop();
-            link->setIqHandler({});
+        // Il contesto della chiamata è l'oggetto stesso: se muore prima, la
+        // chiamata non parte. Dentro, un puntatore semplice basta.
+        XieguLanLink *raw = link.data();
+        QMetaObject::invokeMethod(raw, [raw] {
+            raw->stop();
+            raw->setIqHandler({});
         }, Qt::BlockingQueuedConnection);
     }
     if (thread) {
@@ -391,11 +394,8 @@ void XieguBackend::tuneLan(qint64 hz)
 {
     if (!m_link || hz <= 0)
         return;
-    QPointer<XieguLanLink> link = m_link;
-    QMetaObject::invokeMethod(link, [link, hz] {
-        if (link)
-            link->tune(hz);
-    }, Qt::QueuedConnection);
+    XieguLanLink *link = m_link.data();
+    QMetaObject::invokeMethod(link, [link, hz] { link->tune(hz); }, Qt::QueuedConnection);
 }
 
 void XieguBackend::onIq(const float *interleaved, std::size_t pairs)
@@ -417,7 +417,10 @@ void XieguBackend::onIq(const float *interleaved, std::size_t pairs)
 
 void XieguBackend::onSilence()
 {
-    if (!m_open || !m_link || m_link->packets() > 0)
+    // Un puntatore solo, letto una volta: QPointer si rilegge a ogni `->`, e
+    // GCC 16 vede (giustamente, in teoria) un nullo fra il controllo e l'uso.
+    const XieguLanLink *link = m_link.data();
+    if (!m_open || !link || link->packets() > 0)
         return;
     m_silenceReported = true;
     reportError(BackendError::Code::TransportError,
@@ -693,14 +696,15 @@ QVariantMap XieguBackend::status() const
     s.insert(QStringLiteral("radioTransmitting"), m_radioTransmitting);
     s.insert(QStringLiteral("ptt"), m_ptt);
     s.insert(QStringLiteral("swapIq"), m_swapIq);
-    const quint64 packets = m_link ? m_link->packets() : 0;
+    const XieguLanLink *link = m_link.data();
+    const quint64 packets = link ? link->packets() : 0;
+    const qint64 sinceIq = link ? link->msSinceLastPacket() : -1;
     s.insert(QStringLiteral("iqPackets"), QVariant::fromValue(packets));
-    s.insert(QStringLiteral("iqForeign"), QVariant::fromValue(m_link ? m_link->foreignDatagrams() : 0));
-    s.insert(QStringLiteral("iqOdd"), QVariant::fromValue(m_link ? m_link->oddDatagrams() : 0));
-    s.insert(QStringLiteral("retunes"), QVariant::fromValue(m_link ? m_link->retunes() : 0));
-    s.insert(QStringLiteral("msSinceIq"), m_link ? m_link->msSinceLastPacket() : -1);
-    s.insert(QStringLiteral("iqFlowing"),
-             m_link && m_link->packets() > 0 && m_link->msSinceLastPacket() < 1000);
+    s.insert(QStringLiteral("iqForeign"), QVariant::fromValue(link ? link->foreignDatagrams() : 0));
+    s.insert(QStringLiteral("iqOdd"), QVariant::fromValue(link ? link->oddDatagrams() : 0));
+    s.insert(QStringLiteral("retunes"), QVariant::fromValue(link ? link->retunes() : 0));
+    s.insert(QStringLiteral("msSinceIq"), sinceIq);
+    s.insert(QStringLiteral("iqFlowing"), packets > 0 && sinceIq >= 0 && sinceIq < 1000);
     s.insert(QStringLiteral("audioOutput"), m_playback->deviceName());
     s.insert(QStringLiteral("txAudioActive"), m_playback->isActive());
     s.insert(QStringLiteral("txUnderruns"), QVariant::fromValue(m_playback->underrunCount()));
@@ -820,11 +824,9 @@ QVariant XieguBackend::nativeCommand(const QString &command, const QVariantMap &
     if (command == QLatin1String("xiegu.setSwapIq")) {
         m_swapIq = args.value(QStringLiteral("swap")).toBool();
         QSettings().setValue(kSettingsSwapIq, m_swapIq);
-        if (QPointer<XieguLanLink> link = m_link) {
-            QMetaObject::invokeMethod(link, [link, swap = m_swapIq] {
-                if (link)
-                    link->setSwapIq(swap);
-            }, Qt::QueuedConnection);
+        if (XieguLanLink *link = m_link.data()) {
+            QMetaObject::invokeMethod(link, [link, swap = m_swapIq] { link->setSwapIq(swap); },
+                                      Qt::QueuedConnection);
         }
         return true;
     }
