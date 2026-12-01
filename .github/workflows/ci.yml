@@ -132,24 +132,30 @@ jobs:
           brew install qt@6 fftw ninja soapysdr soapyrtlsdr
           echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6)" >> "$GITHUB_ENV"
 
+      # UCRT64, non più MINGW64: da fine novembre 2026 MSYS2 non costruisce
+      # più Qt Multimedia e Qt SerialPort per MINGW64 (restano solo per
+      # UCRT64, CLANG64 e CLANGARM64), e pacman li dava per inesistenti.
+      # Anche Rust viene da MSYS2: il Rust di rustup per `windows-gnu` è
+      # costruito sul vecchio runtime msvcrt, quello di UCRT64 sul suo.
       - name: Dipendenze (Windows/MSYS2)
         if: matrix.os == 'windows-latest'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           path-type: inherit
           update: true
           install: >-
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-qt6-base
-            mingw-w64-x86_64-qt6-declarative
-            mingw-w64-x86_64-qt6-multimedia
-            mingw-w64-x86_64-qt6-serialport
-            mingw-w64-x86_64-qt6-shadertools
-            mingw-w64-x86_64-qt6-tools
-            mingw-w64-x86_64-fftw
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-declarative
+            mingw-w64-ucrt-x86_64-qt6-multimedia
+            mingw-w64-ucrt-x86_64-qt6-serialport
+            mingw-w64-ucrt-x86_64-qt6-shadertools
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-fftw
+            mingw-w64-ucrt-x86_64-rust
 
       # Il motore della riduzione di rumore neurale. Il sorgente non sta nel
       # repository — è di Xiph, e un sorgente altrui versionato è un sorgente
@@ -229,17 +235,17 @@ jobs:
         run: ctest --test-dir build --output-on-failure --timeout 180 -j1
 
       # Keep the optional VDL2 build separate from the default configuration.
-      # MSYS2 uses the GNU ABI, so its Rust library must use the matching target.
+      # On Windows, Rust comes from MSYS2 UCRT64 (see the dependency step), so
+      # the library is built for the host and links against the same runtime.
       - name: Rust per VDL2 sperimentale
+        if: matrix.os != 'windows-latest'
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-gnu' || '' }}
 
       - name: Configura VDL2 sperimentale
         run: |
           VDL2_RUST_TARGET=""
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            VDL2_RUST_TARGET="-DDSDR_VDL2_RUST_TARGET=x86_64-pc-windows-gnu -DDSDR_BACKEND_SOAPY=OFF"
+            VDL2_RUST_TARGET="-DDSDR_BACKEND_SOAPY=OFF"
           fi
           cmake -S . -B build-vdl2 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \

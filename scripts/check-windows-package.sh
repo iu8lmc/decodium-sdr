@@ -43,7 +43,7 @@ d3d9 d3d11 d3d12 dbghelp dcomp dnsapi dsound dwmapi dwrite dxgi dxva2 evr
 gdi32 hid imm32 iphlpapi kernel32 ksuser mf mfplat mfreadwrite mfuuid mpr
 mscms msvcrt ncrypt netapi32 normaliz ntdll ole32 oleacc oleaut32 opengl32 pdh
 powrprof propsys psapi rpcrt4 secur32 setupapi shcore shell32 shlwapi
-synchronization uiautomationcore urlmon user32 userenv usp10 uxtheme version
+synchronization ucrtbase uiautomationcore urlmon user32 userenv usp10 uxtheme version
 win32u windowscodecs winhttp wininet winmm winspool wintrust ws2_32 wsock32
 wtsapi32
 "

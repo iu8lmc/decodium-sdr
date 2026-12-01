@@ -126,25 +126,30 @@ jobs:
           modules: 'qtmultimedia qtserialport qtshadertools'
           cache: true
 
+      # UCRT64, non più MINGW64: da fine novembre 2026 MSYS2 non costruisce
+      # più Qt Multimedia e Qt SerialPort per MINGW64, e senza di loro non
+      # c'è pacchetto Windows. Rust viene da MSYS2 per lo stesso runtime
+      # (vedi ci.yml).
       - name: Dipendenze (Windows/MSYS2)
         if: matrix.platform == 'windows'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           path-type: inherit
           update: true
           install: >-
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-qt6-base
-            mingw-w64-x86_64-qt6-declarative
-            mingw-w64-x86_64-qt6-multimedia
-            mingw-w64-x86_64-qt6-serialport
-            mingw-w64-x86_64-qt6-shadertools
-            mingw-w64-x86_64-qt6-tools
-            mingw-w64-x86_64-fftw
-            mingw-w64-x86_64-nsis
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-declarative
+            mingw-w64-ucrt-x86_64-qt6-multimedia
+            mingw-w64-ucrt-x86_64-qt6-serialport
+            mingw-w64-ucrt-x86_64-qt6-shadertools
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-fftw
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-rust
             unzip
             zip
 
@@ -274,10 +279,10 @@ jobs:
           echo "RNNoise pronto: $(git rev-parse --short HEAD), modello verificato"
 
       # ── Build e installazione ───────────────────────────────────────────
+      # Su Windows Rust arriva da MSYS2 UCRT64, con il passo delle dipendenze.
       - name: Rust per VDL2 sperimentale
+        if: matrix.platform != 'windows'
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'windows' && 'x86_64-pc-windows-gnu' || '' }}
 
       - name: Compila
         run: |
@@ -292,7 +297,6 @@ jobs:
             EXTRA_CMAKE_ARGS+=("-DDSDR_SOAPY_MODULE_PATHS=$(brew --prefix soapyrtlsdr)/lib/SoapySDR/modules0.9;$(brew --prefix soapyhackrf)/lib/SoapySDR/modules0.9;$(brew --prefix soapyrtlsdr)/lib/SoapySDR/modules0.8;$(brew --prefix soapyhackrf)/lib/SoapySDR/modules0.8")
           fi
           if [ "${{ matrix.platform }}" = "windows" ]; then
-            VDL2_RUST_TARGET="-DDSDR_VDL2_RUST_TARGET=x86_64-pc-windows-gnu"
             # Il runtime Hamlib include DLL che non devono precedere quelle
             # della toolchain MSYS2 nel PATH. Lo consegniamo a CMake con un
             # parametro dedicato, dopo aver convertito il percorso in forma
@@ -330,7 +334,7 @@ jobs:
             pulseaudio --start --exit-idle-time=-1
             pactl info
           fi
-          # Su Windows la shell predefinita della matrice è MSYS2/MINGW64:
+          # Su Windows la shell predefinita della matrice è MSYS2/UCRT64:
           # mantenerla qui è essenziale. Git Bash può trovare `ctest`, ma non
           # il runtime DLL con cui gli eseguibili sono stati compilati; il
           # risultato è una sequenza di timeout senza una diagnosi utile.
