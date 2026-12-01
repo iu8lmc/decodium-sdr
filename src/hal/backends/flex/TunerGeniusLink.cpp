@@ -38,6 +38,10 @@ TunerGeniusLink::~TunerGeniusLink()
 {
     m_pollTimer.stop();
     m_retryTimer.stop();
+    // Chiudere il socket emette «disconnected», e onTcpDisconnected
+    // emetterebbe changed() da un oggetto a metà distruzione — verso chi lo
+    // contiene, che può esserlo a sua volta.
+    disconnect(&m_tcp, nullptr, this, nullptr);
     m_tcp.abort();
 }
 

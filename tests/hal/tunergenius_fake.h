@@ -47,6 +47,22 @@ public:
         connect(&m_tuneTimer, &QTimer::timeout, this, [this] { tuning = false; relayC1 += 7; relayL += 3; relayC2 += 5; });
     }
 
+    // Le connessioni ancora aperte sono figlie del server, che le distrugge
+    // dopo m_clients e m_buf. Chiudendosi emettono «disconnected», e la
+    // lambda qui sopra toccherebbe membri già distrutti: su Linux era un
+    // SIGSEGV alla fine della prova, su Windows passava per caso.
+    ~FakeTunerGenius() override
+    {
+        m_tuneTimer.stop();
+        const QList<QTcpSocket*> clients = m_clients;
+        m_clients.clear();
+        for (QTcpSocket* s : clients) {
+            s->disconnect(this);
+            delete s;
+        }
+        m_server.close();
+    }
+
     bool start(quint16 tcpPort = 0)
     {
         if (!m_server.listen(QHostAddress::LocalHost, tcpPort))
