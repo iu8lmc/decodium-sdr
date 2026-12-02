@@ -314,7 +314,9 @@ void TestFlexProtocol::daxIqSamplesAreLittleEndianAtFullScale()
 
     // Le altre classi a virgola mobile restano in ordine di rete.
     const quint16 otherFloatPair = 0x03E3;
-    const VitaPacket audio = parsed(vitaPacket(otherFloatPair, samples));
+    // Il pacchetto punta dentro i byte: devono restare vivi quanto lui.
+    const QByteArray audioData = vitaPacket(otherFloatPair, samples);
+    const VitaPacket audio = parsed(audioData);
     if (audio.isFloatPair()) {
         QCOMPARE(decodeIq(audio, out.data()), std::size_t(2));
         for (int i = 0; i < samples.size(); ++i)
