@@ -25,6 +25,7 @@
 #include <QUdpSocket>
 #include <QtEndian>
 
+#include <atomic>
 #include <cstring>
 
 namespace dsdr::test {
@@ -49,6 +50,16 @@ public:
     bool guiStation{true};       // SmartSDR collegato: ci si lega a lui
     bool rejectDaxIqForm{false}; // la radio non conosce la forma "type=dax_iq"
     bool sliceIsTx{true};
+    // Senza stazione GUI la radio parte vuota, come una radio vera a cui non è
+    // collegato SmartSDR: niente slice e niente panadapter finché il client
+    // non li apre. `slice create` vuole la frequenza, e un panafall nuovo
+    // porta con sé la sua slice.
+    bool panBringsSlice{true};   // falso: la slice va chiesta a parte
+    bool hasSlice{false};
+    bool hasPan{false};
+    std::atomic<bool> iqStreamOpen{false};   // letto anche da chi manda i campioni
+    QString sliceMhz{QStringLiteral("14.074000")};
+    QString panCenter{QStringLiteral("14.100000")};
 
     // Dove ascolta. Una radio vera ha i comandi sulla 4992 e i dati sulla 4991;
     // nelle prove le porte sono qualunque, perché sulla macchina che prova può
@@ -59,6 +70,8 @@ public:
 
     bool start()
     {
+        hasSlice = guiStation;
+        hasPan = guiStation;
         if (!server.listen(host, apiPort))
             return false;
         if (!data.bind(host, wantedDataPort))
@@ -91,6 +104,30 @@ public:
             client->write((line + QLatin1Char('\n')).toUtf8());
     }
 
+    // Di chi sono slice e panadapter: della stazione GUI, o nostri.
+    QString owner() const
+    {
+        return guiStation ? QStringLiteral("11112222") : QStringLiteral("1234ABCD");
+    }
+
+    void announceSlice()
+    {
+        send(QStringLiteral("S%1|slice 0 in_use=1 RF_frequency=%2 mode=USB "
+                            "index_letter=A pan=0x40000000 dax=0 tx=%3 active=1 "
+                            "mode_list=LSB,USB,AM,CW,DIGL,DIGU,FM rxant=ANT1 txant=ANT1 "
+                            "ant_list=ANT1,ANT2,RX_A,XVTA tx_ant_list=ANT1,ANT2,XVTA "
+                            "wnb=0 wnb_level=50 client_handle=0x%1")
+                 .arg(owner(), sliceMhz)
+                 .arg(sliceIsTx ? 1 : 0));
+    }
+
+    void announcePan()
+    {
+        send(QStringLiteral("S0|display pan 0x40000000 center=%1 bandwidth=0.200000 "
+                            "daxiq_channel=0 client_handle=0x%2")
+                 .arg(panCenter, owner()));
+    }
+
     void onCommands()
     {
         while (client->canReadLine()) {
@@ -113,15 +150,41 @@ public:
                 send(QStringLiteral("S0|client 0x11112222 connected local_ptt=1 client_id=AAAA-BBBB "
                                     "program=SmartSDR-Win station=Shack"));
             } else if (cmd == QLatin1String("sub slice all")) {
-                send(QStringLiteral("S11112222|slice 0 in_use=1 RF_frequency=14.074000 mode=USB "
-                                    "index_letter=A pan=0x40000000 dax=0 tx=%1 active=1 "
-                                    "mode_list=LSB,USB,AM,CW,DIGL,DIGU,FM rxant=ANT1 txant=ANT1 "
-                                    "ant_list=ANT1,ANT2,RX_A,XVTA tx_ant_list=ANT1,ANT2,XVTA "
-                                    "wnb=0 wnb_level=50")
-                         .arg(sliceIsTx ? 1 : 0));
+                if (hasSlice)
+                    announceSlice();
             } else if (cmd == QLatin1String("sub pan all")) {
-                send(QStringLiteral("S0|display pan 0x40000000 center=14.100000 bandwidth=0.200000 "
-                                    "daxiq_channel=0 client_handle=0x11112222"));
+                if (hasPan)
+                    announcePan();
+            } else if (cmd.startsWith(QLatin1String("display panafall create"))
+                       || cmd.startsWith(QLatin1String("display pan create"))) {
+                hasPan = true;
+                announcePan();
+                // Il panafall nuovo arriva con la sua slice.
+                if (!hasSlice && panBringsSlice) {
+                    hasSlice = true;
+                    announceSlice();
+                }
+                body = QStringLiteral("0x40000000,0x42000000");
+            } else if (cmd.startsWith(QLatin1String("slice create"))) {
+                const int at = cmd.indexOf(QLatin1String("freq="));
+                if (at < 0 || !hasPan) {
+                    // Senza frequenza, o senza un panadapter su cui stare.
+                    code = QStringLiteral("50000016");
+                } else {
+                    sliceMhz = cmd.mid(at + 5).section(QLatin1Char(' '), 0, 0);
+                    hasSlice = true;
+                    announceSlice();
+                    body = QStringLiteral("0");
+                }
+            } else if (cmd == QLatin1String("slice remove 0")) {
+                hasSlice = false;
+                send(QStringLiteral("S0|slice 0 in_use=0"));
+            } else if (cmd == QLatin1String("display pan remove 0x40000000")) {
+                hasPan = false;
+                iqStreamOpen = false;
+                send(QStringLiteral("S0|display pan 0x40000000 removed"));
+            } else if (cmd.startsWith(QLatin1String("stream remove 0x20000000"))) {
+                iqStreamOpen = false;
             } else if (cmd == QLatin1String("sub tx all")) {
                 send(QStringLiteral("S0|transmit freq=14.074000 dax=0 mox=0 rfpower=100 tunepower=10 "
                                     "compander=0 speech_processor_enable=0"));
@@ -131,16 +194,18 @@ public:
                 send(QStringLiteral("S0|meter 3.src=TX-#3.num=1#3.nam=FWDPWR#3.low=0.0#3.hi=60.0"
                                     "#3.unit=dBm#4.src=TX-#4.num=1#4.nam=SWR#4.low=1.0#4.hi=99.0#4.unit=SWR#"));
             } else if (cmd.startsWith(QLatin1String("display pan set 0x40000000 daxiq_channel="))) {
-                if (rejectDaxIqForm)
+                if (rejectDaxIqForm || !hasPan)
                     code = QStringLiteral("50000016");
                 else
                     send(QStringLiteral("S0|display pan 0x40000000 daxiq_channel=%1").arg(cmd.section(QLatin1Char('='), 1)));
             } else if (cmd.startsWith(QLatin1String("display pan set 0x40000000 center="))) {
-                send(QStringLiteral("S0|display pan 0x40000000 center=%1").arg(cmd.section(QLatin1Char('='), 1)));
+                panCenter = cmd.section(QLatin1Char('='), 1);
+                send(QStringLiteral("S0|display pan 0x40000000 center=%1").arg(panCenter));
             } else if (cmd.startsWith(QLatin1String("stream create type=dax_iq"))) {
-                if (rejectDaxIqForm) {
+                if (rejectDaxIqForm || !hasPan) {
                     code = QStringLiteral("50000016");
                 } else {
+                    iqStreamOpen = true;
                     // Lo stato arriva prima della risposta, e la risposta è
                     // esadecimale senza "0x".
                     send(QStringLiteral("S1234ABCD|stream 0x%1 type=dax_iq daxiq_channel=1 pan=0x40000000 "
@@ -149,6 +214,7 @@ public:
                     body = QString::number(kIqStream, 16);
                 }
             } else if (cmd.startsWith(QLatin1String("stream create daxiq="))) {
+                iqStreamOpen = true;
                 body = QString::number(kIqStream, 16);
             } else if (cmd == QLatin1String("stream create type=dax_tx")) {
                 send(QStringLiteral("S1234ABCD|stream 0x%1 type=dax_tx client_handle=0x1234ABCD tx=0")
@@ -160,7 +226,8 @@ public:
             } else if (cmd == QLatin1String("transmit set dax=1")) {
                 send(QStringLiteral("S0|transmit dax=1"));
             } else if (cmd.startsWith(QLatin1String("slice tune 0 "))) {
-                send(QStringLiteral("S1234ABCD|slice 0 RF_frequency=%1").arg(cmd.section(QLatin1Char(' '), 3, 3)));
+                sliceMhz = cmd.section(QLatin1Char(' '), 3, 3);
+                send(QStringLiteral("S1234ABCD|slice 0 RF_frequency=%1").arg(sliceMhz));
             } else if (cmd == QLatin1String("xmit 1")) {
                 send(QStringLiteral("S0|interlock state=PTT_REQUESTED source=SW"));
                 send(QStringLiteral("S0|interlock state=TRANSMITTING source=SW"));
@@ -173,7 +240,8 @@ public:
     }
 
     // Pacchetti DAX IQ verso il client, come li manda la radio: float32 I/Q
-    // big-endian, classe 0x02E6 (192 kS/s).
+    // little-endian in scala ±32768, classe 0x02E6 (192 kS/s). `i0` e `q0`
+    // sono in scala ±1, quella che il backend deve restituire.
     void sendIq(int packets, float i0 = 0.5f, float q0 = -0.25f)
     {
         quint16 port = 0;
@@ -185,11 +253,13 @@ public:
             QByteArray payload(256 * 8, '\0');
             auto *out = reinterpret_cast<uchar *>(payload.data());
             for (int i = 0; i < 256; ++i) {
+                const float fi = i0 * 32768.0f;
+                const float fq = q0 * 32768.0f;
                 quint32 bits;
-                std::memcpy(&bits, &i0, sizeof bits);
-                qToBigEndian<quint32>(bits, out + i * 8);
-                std::memcpy(&bits, &q0, sizeof bits);
-                qToBigEndian<quint32>(bits, out + i * 8 + 4);
+                std::memcpy(&bits, &fi, sizeof bits);
+                qToLittleEndian<quint32>(bits, out + i * 8);
+                std::memcpy(&bits, &fq, sizeof bits);
+                qToLittleEndian<quint32>(bits, out + i * 8 + 4);
             }
             const QByteArray packet = buildFlexDataPacket(VitaPacketType::IfDataWithStream, kIqStream,
                                                           FlexClass::DaxIq192k, payload.constData(),

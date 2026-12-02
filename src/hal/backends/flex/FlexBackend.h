@@ -160,6 +160,11 @@ private:
 
     // ── slice (da Decodium 4.0) ─────────────────────────────────────────
     void armSliceWatch();
+    void watchBoundStation();
+    void setUpOwnReceiver();
+    void knockUntilSamples();
+    bool belongsToAnotherStation(const QMap<QString, QString> &kvs) const;
+    static bool hasPan(const QString &pan);
     bool adoptable(const QMap<QString, QString> &kvs) const;
     void adoptSlice(int index, const QMap<QString, QString> &kvs);
     void applySliceStatus(int index, const QMap<QString, QString> &kvs);
@@ -231,6 +236,10 @@ private:
     QString m_preferredSlice;
     int m_createdSlice = -1;
     bool m_awaitingOwnSlice = false;
+    bool m_sliceRequested = false;   ///< `slice create` già mandato in questo collegamento
+    int m_ownReceiverPasses = 0;
+    QTimer m_knockTimer;
+    int m_knocks = 0;
 
     // Il flusso IQ.
     IqStep m_iqStep = IqStep::Idle;

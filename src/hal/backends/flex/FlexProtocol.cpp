@@ -33,6 +33,9 @@ quint32 parseStreamId(const QString &text)
     QString token = text.trimmed().section(QLatin1Char(' '), 0, 0);
     // "0x40000000,0x42000000": il primo è quello che si è chiesto.
     token = token.section(QLatin1Char(','), 0, 0);
+    // "pan=0x40000001 waterfall=0x42000001": la forma con il nome davanti.
+    if (token.contains(QLatin1Char('=')))
+        token = token.section(QLatin1Char('='), 1);
     if (token.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
         token = token.mid(2);
     bool ok = false;

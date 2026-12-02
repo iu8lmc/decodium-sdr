@@ -42,7 +42,7 @@ private slots:
     void aPacketFromSomeoneElseIsNotOurs();
     void aTruncatedPacketIsRefused();
     void theClassCodeDeclaresTheFormat();
-    void samplesComeOutInNetworkOrder();
+    void daxIqSamplesAreLittleEndianAtFullScale();
     void aFormatWeCannotReadIsSkipped();
     void fixedPointIsNotMistakenForFloatingPoint();
     void theIqStreamIsOpenedInTheDaxForm();
@@ -291,16 +291,35 @@ void TestFlexProtocol::theClassCodeDeclaresTheFormat()
     QVERIFY(!parsed(vitaPacket(mono, {1.0f, 0.0f})).isFloatPair());
 }
 
-void TestFlexProtocol::samplesComeOutInNetworkOrder()
+void TestFlexProtocol::daxIqSamplesAreLittleEndianAtFullScale()
 {
+    // Il DAX IQ è l'eccezione del protocollo: float little-endian in scala
+    // ±32768 (FlexLib VitaIFDataPacket, AetherSDR DaxIqModel). Letto in
+    // ordine di rete dà numeri denormalizzati: uno spettro piatto e muto.
     const QVector<float> samples = {1.0f, -1.0f, 0.25f, -0.5f};
-    const QByteArray data = vitaPacket(kIqClass, samples);
+    QByteArray data = vitaPacket(kIqClass, samples);
+    auto *payload = reinterpret_cast<uchar *>(data.data()) + data.size() - samples.size() * 4;
+    for (int i = 0; i < samples.size(); ++i) {
+        const float wire = samples.at(i) * 32768.0f;
+        quint32 bits = 0;
+        std::memcpy(&bits, &wire, sizeof(bits));
+        qToLittleEndian<quint32>(bits, payload + i * 4);
+    }
     const VitaPacket packet = parsed(data);
 
     std::vector<float> out(samples.size(), 0.0f);
     QCOMPARE(decodeIq(packet, out.data()), std::size_t(2));
     for (int i = 0; i < samples.size(); ++i)
         QVERIFY(std::abs(out[i] - samples.at(i)) < 1e-6f);
+
+    // Le altre classi a virgola mobile restano in ordine di rete.
+    const quint16 otherFloatPair = 0x03E3;
+    const VitaPacket audio = parsed(vitaPacket(otherFloatPair, samples));
+    if (audio.isFloatPair()) {
+        QCOMPARE(decodeIq(audio, out.data()), std::size_t(2));
+        for (int i = 0; i < samples.size(); ++i)
+            QVERIFY(std::abs(out[i] - samples.at(i)) < 1e-6f);
+    }
 }
 
 void TestFlexProtocol::aFormatWeCannotReadIsSkipped()

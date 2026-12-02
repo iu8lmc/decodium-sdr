@@ -53,6 +53,13 @@ constexpr std::size_t kTxRingFrames = 9600;
 constexpr int kTransmitWatchdogSeconds = 120;
 
 constexpr int kSliceWatchMs = 4000;
+constexpr quint16 kRadioVitaSourcePort = 4993;
+constexpr int kKnockMs = 500;
+constexpr int kMaxKnocks = 20;
+// Da soli sulla radio: quanto si aspetta quello che la radio ha da dire prima
+// di aprirsi il ricevitore, e quante volte si ripassa a controllare.
+constexpr int kOwnReceiverMs = 800;
+constexpr int kOwnReceiverMaxPasses = 6;
 constexpr int kReconnectMs = 5000;
 
 quint64 nowNs()
@@ -161,6 +168,15 @@ FlexBackend::FlexBackend(QObject *parent)
     m_silenceTimer.setInterval(kSilenceMs);
     connect(&m_silenceTimer, &QTimer::timeout, this, &FlexBackend::checkForSilence);
 
+    m_knockTimer.setInterval(kKnockMs);
+    connect(&m_knockTimer, &QTimer::timeout, this, [this] {
+        if (m_iqPackets > 0 || ++m_knocks > kMaxKnocks || !m_api.isConnected()) {
+            m_knockTimer.stop();
+            return;
+        }
+        m_vita.knock(m_radioPort);
+        m_vita.knock(kRadioVitaSourcePort);
+    });
     m_sliceWatch.setSingleShot(true);
     m_sliceWatch.setInterval(kSliceWatchMs);
 
@@ -402,6 +418,17 @@ void FlexBackend::open(const DeviceDescriptor &device)
         return;
     }
 
+    // Gli annunci della radio dicono chi è collegato. Se non c'è nessuna
+    // stazione GUI (SmartSDR, Maestro) non serve aspettare di vederne una: ci
+    // si registra subito da soli. Senza annuncio (indirizzo dichiarato a mano)
+    // si guarda, come prima.
+    const bool announced = device.extra.contains(QStringLiteral("guiClients"));
+    const bool alone = announced
+        && device.extra.value(QStringLiteral("guiClients")).toString().trimmed().isEmpty();
+    m_api.setRole(alone ? FlexApiClient::Role::Gui : FlexApiClient::Role::Auto);
+    m_sliceRequested = false;
+    m_ownReceiverPasses = 0;
+
     m_device = device;
     m_radioAddress = address;
     m_radioPort = port;
@@ -453,8 +480,9 @@ void FlexBackend::onApiConnected()
             return;
         }
         m_udpRegistered = true;
+        knockUntilSamples();
         createDaxTransmitStream();
-        if (m_slice.index >= 0 && !m_slice.pan.isEmpty())
+        if (m_slice.index >= 0 && hasPan(m_slice.pan))
             startIq(m_slice.pan);
     });
 
@@ -463,8 +491,21 @@ void FlexBackend::onApiConnected()
     m_tuner.start();
 }
 
+// Finché non arriva un campione si bussa alla radio dalla porta dati, una
+// volta ogni mezzo secondo per dieci secondi: alla porta dei comandi (4992) e
+// a quella da cui le FLEX-8000 mandano il VITA-49 (4993). Vedi
+// FlexVitaStream::knock.
+void FlexBackend::knockUntilSamples()
+{
+    m_knocks = 0;
+    m_knockTimer.start();
+    m_vita.knock(m_radioPort);
+    m_vita.knock(kRadioVitaSourcePort);
+}
+
 void FlexBackend::onApiDisconnected()
 {
+    m_knockTimer.stop();
     m_tuner.stop();
     m_vita.stop();
     if (m_ptt) {
@@ -486,6 +527,8 @@ void FlexBackend::onApiDisconnected()
     m_knownPans.clear();
     m_createdSlice = -1;
     m_awaitingOwnSlice = false;
+    m_sliceRequested = false;
+    m_ownReceiverPasses = 0;
     m_iqStep = IqStep::Idle;
     m_udpRegistered = false;
     m_pan.clear();
@@ -526,6 +569,7 @@ void FlexBackend::close()
     m_wantConnected = false;
     m_reconnect.stop();
     m_sliceWatch.stop();
+    m_knockTimer.stop();
     m_silenceTimer.stop();
     m_pttGuard.stop();
     m_txWatchdog.stop();
@@ -648,6 +692,8 @@ void FlexBackend::onStatus(const QString &object, const QMap<QString, QString> &
         || object == QLatin1String("atu") || object == QLatin1String("profile tx"))
         m_controls.applyStatus(object, kvs);
     if (object.startsWith(QLatin1String("slice "))) {
+        if (belongsToAnotherStation(kvs))
+            return;
         applySliceStatus(object.mid(6).toInt(), kvs);
         return;
     }
@@ -656,6 +702,8 @@ void FlexBackend::onStatus(const QString &object, const QMap<QString, QString> &
         return;
     }
     if (object.startsWith(QLatin1String("display pan "))) {
+        if (belongsToAnotherStation(kvs))
+            return;
         notePanStatus(object.mid(12).trimmed(), kvs);
         return;
     }
@@ -715,57 +763,141 @@ void FlexBackend::onStatus(const QString &object, const QMap<QString, QString> &
 
 // ── Slice (da Decodium 4.0) ──────────────────────────────────────────────
 
+// Da soli sulla radio (nessuna stazione GUI a cui legarsi) slice e panadapter
+// di un'altra stazione non sono nostri: con MultiFlex la radio li racconta a
+// tutti, e prenderli vorrebbe dire spostare la frequenza a qualcun altro.
+bool FlexBackend::belongsToAnotherStation(const QMap<QString, QString> &kvs) const
+{
+    if (!m_api.boundTo().isEmpty())
+        return false;
+    const auto owner = kvs.constFind(QStringLiteral("client_handle"));
+    if (owner == kvs.constEnd())
+        return false;
+    const quint32 handle = parseStreamId(*owner);
+    return handle != 0 && m_api.clientHandle() != 0 && handle != m_api.clientHandle();
+}
+
 void FlexBackend::armSliceWatch()
 {
     m_sliceWatch.disconnect(this);
+    // Da soli non c'è nessuno da aspettare: quello che la radio ha da dire
+    // (un panadapter che ci ha tenuto da parte dall'ultima volta) arriva
+    // subito dopo gli abbonamenti.
+    m_sliceWatch.setInterval(m_api.boundTo().isEmpty() ? kOwnReceiverMs : kSliceWatchMs);
     connect(&m_sliceWatch, &QTimer::timeout, this, [this] {
-        if (m_slice.index >= 0)
-            return;
-        // Nessuna slice attiva o in trasmissione: si prende la prima in uso,
-        // se c'è (e se l'operatore non ne ha chiesta una precisa).
-        if (m_preferredSlice.isEmpty()) {
-            for (auto it = m_knownSlices.constBegin(); it != m_knownSlices.constEnd(); ++it) {
-                if (it->value(QStringLiteral("in_use"), QStringLiteral("1")) == QLatin1String("1")) {
-                    adoptSlice(it.key(), *it);
-                    applySliceStatus(it.key(), *it);
-                    return;
-                }
-            }
-        } else if (!m_knownSlices.isEmpty()) {
-            setStatusText(tr("La slice %1 non è aperta su %2").arg(m_preferredSlice, displayName()));
-        }
-        // Senza slice si riceve lo stesso, dal panadapter che c'è.
-        if (m_iqStep == IqStep::Idle && !m_knownPans.isEmpty())
-            startIq(m_knownPans.firstKey());
         if (!m_api.boundTo().isEmpty()) {
-            if (m_preferredSlice.isEmpty())
-                setStatusText(tr("%1 non ha slice da usare: aprine una in SmartSDR")
-                                  .arg(m_api.boundTo()));
+            watchBoundStation();
             return;
         }
-        if (!m_preferredSlice.isEmpty() && !m_knownSlices.isEmpty())
-            return;
-        // Radio libera e nessuna slice: chi arriva per primo se la apre.
-        createOwnSlice();
+        setUpOwnReceiver();
     });
     m_sliceWatch.start();
 }
 
+// Legati a SmartSDR: slice e panadapter sono i suoi, non se ne aprono.
+void FlexBackend::watchBoundStation()
+{
+    if (m_slice.index >= 0)
+        return;
+    // Nessuna slice attiva o in trasmissione: si prende la prima in uso,
+    // se c'è (e se l'operatore non ne ha chiesta una precisa).
+    if (m_preferredSlice.isEmpty()) {
+        for (auto it = m_knownSlices.constBegin(); it != m_knownSlices.constEnd(); ++it) {
+            if (it->value(QStringLiteral("in_use"), QStringLiteral("1")) == QLatin1String("1")) {
+                adoptSlice(it.key(), *it);
+                applySliceStatus(it.key(), *it);
+                return;
+            }
+        }
+    } else if (!m_knownSlices.isEmpty()) {
+        setStatusText(tr("La slice %1 non è aperta su %2").arg(m_preferredSlice, displayName()));
+    }
+    // Senza slice si riceve lo stesso, dal panadapter che c'è.
+    if (m_iqStep == IqStep::Idle && !m_knownPans.isEmpty())
+        startIq(m_knownPans.firstKey());
+    if (m_preferredSlice.isEmpty())
+        setStatusText(tr("%1 non ha slice da usare: aprine una in SmartSDR").arg(m_api.boundTo()));
+}
+
+// Da soli sulla radio, senza SmartSDR: il ricevitore ce lo si apre. Una radio
+// a cui non è collegato nessuno non ha né panadapter né slice. L'ordine è
+// quello dei client che lavorano così: prima il panadapter
+// (`display panafall create`), che arriva con la sua slice; la slice si chiede
+// a parte (`slice create pan=… freq=…`) solo se non è arrivata.
+void FlexBackend::setUpOwnReceiver()
+{
+    if (!m_api.isConnected() || !m_wantConnected)
+        return;
+    if (!m_udpRegistered) {
+        // La porta UDP non è ancora registrata: senza, i campioni non
+        // saprebbero dove andare.
+        m_sliceWatch.start();
+        return;
+    }
+
+    // Il panadapter: quello della slice, uno già nostro, o uno nuovo.
+    if (m_iqStep == IqStep::Idle) {
+        if (hasPan(m_slice.pan)) {
+            startIq(m_slice.pan);
+        } else if (!m_knownPans.isEmpty()) {
+            startIq(m_knownPans.firstKey());
+        } else {
+            traceNote(QStringLiteral("la radio non ha panadapter nostri: ne apro uno"));
+            setStatusText(tr("Apro il ricevitore su %1...").arg(displayName()));
+            // La slice che nasce con il panadapter è la nostra.
+            m_awaitingOwnSlice = m_slice.index < 0;
+            startIq(QString());
+        }
+    }
+
+    if (m_slice.index >= 0)
+        return;
+    // Una slice nostra che la radio ha già detto, anche se non è quella attiva.
+    for (auto it = m_knownSlices.constBegin(); it != m_knownSlices.constEnd(); ++it) {
+        if (it->value(QStringLiteral("in_use"), QStringLiteral("1")) != QLatin1String("1"))
+            continue;
+        if (!m_preferredSlice.isEmpty()
+            && it->value(QStringLiteral("index_letter")).toUpper() != m_preferredSlice)
+            continue;
+        adoptSlice(it.key(), *it);
+        applySliceStatus(it.key(), *it);
+        return;
+    }
+    // Ancora niente: se il panadapter c'è, la slice si chiede; altrimenti si
+    // ripassa quando è stato creato.
+    if (hasPan(m_pan) && m_iqStep != IqStep::CreatePan)
+        createOwnSlice();
+    else if (++m_ownReceiverPasses < kOwnReceiverMaxPasses)
+        m_sliceWatch.start();
+}
+
+bool FlexBackend::hasPan(const QString &pan)
+{
+    return parseStreamId(pan) != 0;
+}
+
 void FlexBackend::createOwnSlice()
 {
-    if (m_awaitingOwnSlice || m_createdSlice >= 0)
+    if (m_sliceRequested || m_createdSlice >= 0 || !hasPan(m_pan))
         return;
     m_awaitingOwnSlice = true;
-    traceNote(QStringLiteral("nessuna slice sulla radio: ne apro una"));
+    m_sliceRequested = true;
+    traceNote(QStringLiteral("nessuna slice sul panadapter %1: ne apro una").arg(m_pan));
     setStatusText(tr("Apro una slice su %1...").arg(displayName()));
-    m_api.send(QStringLiteral("slice create mode=USB"), [this](int code, const QString &body) {
+    const QString command = QStringLiteral("slice create pan=%1 freq=%2 mode=USB")
+                                .arg(m_pan)
+                                .arg(static_cast<double>(m_centerHz) / 1e6, 0, 'f', 6);
+    m_api.send(command, [this](int code, const QString &body) {
         if (code != 0) {
             m_awaitingOwnSlice = false;
-            setStatusText(tr("La radio non ha slice e non ne ha aperta una (codice 0x%1)")
-                              .arg(code, 0, 16));
-            // Almeno la ricezione: un panadapter nostro.
-            if (m_iqStep == IqStep::Idle)
-                startIq(QString());
+            // Si riceve lo stesso: lo spettro viene dal panadapter. Senza
+            // slice non si trasmette, e va detto.
+            traceNote(QStringLiteral("la radio rifiuta la slice (0x%1 %2)").arg(code, 0, 16).arg(body));
+            setWarning(tr("Il FlexRadio non ha aperto una slice (codice 0x%1): la ricezione funziona, "
+                          "ma senza slice non si può trasmettere né leggere la frequenza della radio. "
+                          "Il registro %2 riporta il comando e la risposta.")
+                           .arg(code, 0, 16)
+                           .arg(FlexTrace::instance().path()));
             return;
         }
         bool ok = false;
@@ -801,6 +933,10 @@ void FlexBackend::adoptSlice(int index, const QMap<QString, QString> &kvs)
     }
     traceNote(QStringLiteral("uso la slice %1 (indice %2, panadapter %3)")
                   .arg(m_slice.letter).arg(index).arg(m_slice.pan));
+    // Da soli sulla radio la slice è l'unica: è anche quella da cui si
+    // trasmette. Una slice appena creata non è detto che lo sia già.
+    if (m_api.boundTo().isEmpty() && kvs.value(QStringLiteral("tx")) != QLatin1String("1"))
+        m_api.send(QStringLiteral("slice set %1 tx=1").arg(index));
     setStatusText(tr("Slice %1 di %2").arg(m_slice.letter, displayName()));
 }
 
@@ -876,8 +1012,13 @@ void FlexBackend::applySliceStatus(int index, const QMap<QString, QString> &upda
     }
     // La ricezione parte dal panadapter della slice, appena se ne sa il nome e
     // la porta UDP è registrata.
-    if (m_iqStep == IqStep::Idle && !m_slice.pan.isEmpty())
+    if (m_iqStep == IqStep::Idle && hasPan(m_slice.pan)) {
         startIq(m_slice.pan);
+    } else if (m_iqStep == IqStep::Idle && m_api.boundTo().isEmpty() && !m_sliceWatch.isActive()) {
+        // Una slice nostra senza panadapter: il ricevitore si apre lo stesso.
+        m_ownReceiverPasses = 0;
+        m_sliceWatch.start();
+    }
 }
 
 // ── Flusso IQ ────────────────────────────────────────────────────────────
@@ -1012,6 +1153,11 @@ void FlexBackend::onIqReply(IqStep step, int code, const QString &body)
         m_ownPan = true;
         traceNote(QStringLiteral("panadapter nostro %1").arg(m_pan));
         sendIqStep(IqStep::BindPan);
+        // La slice arriva con il panadapter: se non arriva, la si chiede.
+        if (m_api.boundTo().isEmpty() && m_slice.index < 0) {
+            m_ownReceiverPasses = 0;
+            m_sliceWatch.start();
+        }
         break;
     }
     case IqStep::BindPan:

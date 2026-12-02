@@ -396,6 +396,13 @@ bool FlexVitaStream::start(quint16 preferredPort)
     return true;
 }
 
+void FlexVitaStream::knock(quint16 radioPort)
+{
+    if (!isRunning() || m_radioAddress.isNull())
+        return;
+    m_socket.writeDatagram(QByteArray(1, '\0'), m_radioAddress, radioPort);
+}
+
 void FlexVitaStream::stop()
 {
     m_pacer.stop();

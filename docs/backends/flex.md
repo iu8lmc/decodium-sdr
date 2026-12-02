@@ -58,9 +58,35 @@ radio è spenta, e riprovare in silenzio lascerebbe l'operatore ad aspettare.
 ## La slice
 
 Si usa quella attiva di SmartSDR, o quella che trasmette, o quella scelta nel
-pannello. Senza slice per quattro secondi: con una stazione GUI si chiede di
-aprirne una in SmartSDR (e si riceve lo stesso dal panadapter che c'è); con la
-radio libera se ne apre una.
+pannello. Senza slice per quattro secondi, con una stazione GUI si chiede di
+aprirne una in SmartSDR (e si riceve lo stesso dal panadapter che c'è).
+
+### Da soli, senza SmartSDR
+
+Una radio a cui non è collegato nessuno non ha né panadapter né slice: il
+ricevitore ce lo si apre. Se gli annunci della radio dicono che non c'è nessuna
+stazione GUI ci si registra subito (`client gui`), senza i due secondi di
+attesa. Poi, 0,8 s dopo gli abbonamenti (il tempo di sentire un panadapter che
+la radio ci avesse tenuto da parte):
+
+1. `display panafall create x=… y=…` — il panadapter, che di norma arriva con
+   la sua slice;
+2. se la slice non è arrivata, `slice create pan=<pan> freq=<centro> mode=USB`
+   (`slice create` senza panadapter e frequenza non basta);
+3. se la slice non è quella di trasmissione, `slice set <n> tx=1`;
+4. la sequenza del DAX IQ, come sotto.
+
+Slice e panadapter di un'altra stazione (MultiFlex) non si toccano: da soli si
+guardano solo quelli con il nostro `client_handle`.
+
+Dopo `client udpport` si bussa alla radio dalla porta dati (un byte alla 4992 e
+alla 4993, ogni mezzo secondo finché non arriva un campione, al più dieci
+secondi): apre la strada nel firewall di questa macchina, ed è quello che fanno
+i client che lavorano da soli sulle FLEX-8000.
+
+Fonti (fatti di protocollo, nessun codice copiato): FlexLib 4.1.5 (`Radio.cs`,
+`Panadapter.cs`, `DAXIQStream.cs`, `VitaIFDataPacket.cs`), AetherSDR
+(github.com/aethersdr/AetherSDR), wiki `flexradio/smartsdr-api-docs`.
 
 La frequenza di trasmissione è quella della slice: `setTxFrequency` la
 sintonizza con `autopan=1`. Senza autopan, alla prima prova (cambio banda da 20
@@ -90,6 +116,12 @@ diversa per questo firmware.
 Il panadapter è quello della slice. Se è di SmartSDR lo spettro parte dal suo
 centro invece di spostarglielo, lo segue quando l'operatore lo muove, e alla
 chiusura gli si rimette il canale DAX IQ che aveva. Se è nostro, lo si toglie.
+
+I campioni del DAX IQ sono l'eccezione del protocollo: float32 **little-endian**
+in scala ±32768, mentre tutto il resto del VITA-49 della radio è in ordine di
+rete. Fino alla 1.2.9 compresa si leggevano big-endian: numeri denormalizzati, cioè uno
+spettro piatto e nessun audio senza alcun errore — quello che si è visto alla
+prima prova su una FLEX-8400.
 
 La velocità la dice il pacchetto (i bit bassi della classe): se non è quella
 chiesta, il DSP passa a quella che arriva.

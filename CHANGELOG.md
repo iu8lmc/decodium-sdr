@@ -4,6 +4,28 @@ Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 
 ## [Non rilasciato]
 
+## [1.2.10] «Jansky» — 2026-12-02
+
+> Dopo Ibuka viene la J. Karl **Jansky**, nel 1932, cercando l'origine di un
+> fruscio sulle onde corte, scoprì che veniva dal centro della Via Lattea:
+> la radioastronomia nacque da un ricevitore che finalmente sentiva qualcosa.
+> Per la release che fa sentire qualcosa a chi collega un FlexRadio.
+
+### Corretto
+
+- **FlexRadio: spettro vuoto e nessun audio.** I campioni del DAX IQ si
+  leggevano in ordine di rete, ma la radio li manda little-endian e in scala
+  ±32768: arrivavano come zeri. Visto alla prima prova su una FLEX-8400.
+- **FlexRadio senza SmartSDR.** Da soli sulla radio il ricevitore si apre nel
+  modo giusto: prima il panadapter, poi la slice su quel panadapter e con la
+  frequenza (prima partiva un `slice create` che una radio vuota può
+  rifiutare). Se gli annunci dicono che non c'è nessuna stazione collegata non
+  si aspettano più due secondi, e l'attesa prima di aprirsi il ricevitore
+  scende da quattro secondi a meno di uno.
+- **FlexRadio: campioni che non arrivano.** Dopo aver registrato la porta UDP
+  si bussa alla radio dalla porta dati, per aprire il firewall di Windows.
+- Da soli non si prendono più slice e panadapter di un'altra stazione MultiFlex.
+
 ## [1.2.9] «Ibuka» — 2026-12-02
 
 > Dopo Hertz viene la I. Masaru **Ibuka**, cofondatore di Sony, nel 1955 portò

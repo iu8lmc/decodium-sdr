@@ -69,8 +69,10 @@ public:
     quint16 port{0};
     quint16 dataPort{0};
 
-    bool start(bool guiStation = true, bool rejectDaxIqForm = false, bool sliceIsTx = true)
+    bool start(bool guiStation = true, bool rejectDaxIqForm = false, bool sliceIsTx = true,
+               bool panBringsSlice = true)
     {
+        radio->panBringsSlice = panBringsSlice;
         radio->guiStation = guiStation;
         radio->rejectDaxIqForm = rejectDaxIqForm;
         radio->sliceIsTx = sliceIsTx;
@@ -488,6 +490,56 @@ private slots:
         // Nessuna stazione GUI in due secondi: ci si registra da GUI.
         QTRY_VERIFY_WITH_TIMEOUT(hasCommand(fake.commands(), QStringLiteral("client gui ")), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(fake.commands().contains(QStringLiteral("client station DecodiumSDR")), 3000);
+        backend.close();
+    }
+
+    // Senza SmartSDR la radio è vuota: né panadapter né slice. Il ricevitore
+    // ce lo si apre da soli, e i campioni devono arrivare.
+    void aloneOnAnEmptyRadioItOpensItsOwnReceiver()
+    {
+        FakeFlexHost fake;
+        QVERIFY(fake.start(false));
+        FlexBackend backend;
+        backend.setRadioDataPort(fake.dataPort);
+        QSignalSpy frames(&backend, &IRadioBackend::iqFrameReady);
+        backend.open(fake.device());
+
+        QTRY_VERIFY_WITH_TIMEOUT(hasCommand(fake.commands(), QStringLiteral("display panafall create")), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasCommand(fake.commands(),
+                                            QStringLiteral("stream create type=dax_iq daxiq_channel=1")), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasCommand(fake.commands(), QStringLiteral("stream set 0x20000000 daxiq_rate=")),
+                                 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.state(), BackendState::Streaming, 3000);
+        // La slice è arrivata con il panadapter: non se ne chiede un'altra.
+        QTest::qWait(1500);
+        QVERIFY(!hasCommand(fake.commands(), QStringLiteral("slice create")));
+        QCOMPARE(backend.nativeCommand(QStringLiteral("flex.status"), {}).toMap()
+                     .value(QStringLiteral("role")).toString(),
+                 QStringLiteral("gui"));
+
+        fake.sendIq(10);
+        QTRY_VERIFY_WITH_TIMEOUT(frames.count() >= 10, 3000);
+        float iq[2] = {0.0f, 0.0f};
+        QCOMPARE(backend.iqStream()->read(iq, 2), std::size_t(2));
+        QCOMPARE(iq[0], 0.5f);
+        QCOMPARE(iq[1], -0.25f);
+        backend.close();
+    }
+
+    // Se il panadapter nuovo arriva senza slice, la slice si chiede su quel
+    // panadapter e con la frequenza: `slice create` da solo non basta.
+    void aloneAPanWithoutASliceGetsOne()
+    {
+        FakeFlexHost fake;
+        QVERIFY(fake.start(false, false, true, false));
+        FlexBackend backend;
+        backend.setRadioDataPort(fake.dataPort);
+        backend.open(fake.device());
+
+        QTRY_VERIFY_WITH_TIMEOUT(hasCommand(fake.commands(), QStringLiteral("display panafall create")), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasCommand(fake.commands(),
+                                            QStringLiteral("slice create pan=0x40000000 freq=")), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.state(), BackendState::Streaming, 3000);
         backend.close();
     }
 

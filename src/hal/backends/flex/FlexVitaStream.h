@@ -177,6 +177,13 @@ public:
     void stop();
 
     quint16 boundPort() const { return m_socket.localPort(); }
+
+    /// Un datagramma di un byte dalla nostra porta dati alla radio. Fa due
+    /// cose che `client udpport` da solo non garantisce: apre la strada nel
+    /// firewall di questa macchina (che lascia rientrare le risposte a un
+    /// pacchetto uscito) e dice alla radio da quale porta ascoltiamo. È
+    /// quello che fa AetherSDR sulle FLEX-8000.
+    void knock(quint16 radioPort);
     bool    isRunning() const { return m_socket.state() == QAbstractSocket::BoundState; }
 
     /// Dove mandare la trasmissione, e da quale ring prenderla.

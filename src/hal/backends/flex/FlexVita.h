@@ -70,7 +70,8 @@ inline constexpr quint16 kVitaDataPort = 4991;
 // La classe del pacchetto: dice che cosa porta il carico utile.
 enum class FlexClass : uint16_t {
     Unknown            = 0x0000,
-    // float32 coppie I/Q big-endian, una classe per velocità.
+    // float32 coppie I/Q **little-endian** in scala ±32768, una classe per
+    // velocità (vedi decodeIq).
     DaxIq24k           = 0x02E3,
     DaxIq48k           = 0x02E4,
     DaxIq96k           = 0x02E5,
@@ -194,6 +195,12 @@ struct VitaPacket {
         return type == VitaPacketType::IfDataWithStream && hasClassId && classId.isFlex();
     }
 };
+
+/// Le quattro classi del DAX IQ.
+constexpr bool isDaxIqClass(quint16 packetClass) noexcept
+{
+    return packetClass >= 0x02E3 && packetClass <= 0x02E6;
+}
 
 // Falso se il buffer è corto o l'intestazione dichiara più di quello che c'è.
 bool parseVitaPacket(const uint8_t* data, int size, VitaPacket& out);

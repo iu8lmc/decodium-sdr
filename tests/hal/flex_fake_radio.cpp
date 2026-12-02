@@ -85,7 +85,7 @@ int main(int argc, char **argv)
             QMutexLocker lock(&radio.mutex);
             port = radio.clientUdpPort;
         }
-        if (port == 0 || !radio.client) {
+        if (port == 0 || !radio.client || !radio.iqStreamOpen.load()) {
             clock.restart();
             sent = 0;
             return;
@@ -102,13 +102,14 @@ int main(int argc, char **argv)
                     re += levels[k] * std::cos(2.0 * kPi * tones[k] * t);
                     im += levels[k] * std::sin(2.0 * kPi * tones[k] * t);
                 }
-                const float fi = static_cast<float>(re);
-                const float fq = static_cast<float>(im);
+                // Come la radio: scala ±32768, little-endian.
+                const float fi = static_cast<float>(re * 32768.0);
+                const float fq = static_cast<float>(im * 32768.0);
                 quint32 bits;
                 std::memcpy(&bits, &fi, sizeof bits);
-                qToBigEndian<quint32>(bits, out + i * 8);
+                qToLittleEndian<quint32>(bits, out + i * 8);
                 std::memcpy(&bits, &fq, sizeof bits);
-                qToBigEndian<quint32>(bits, out + i * 8 + 4);
+                qToLittleEndian<quint32>(bits, out + i * 8 + 4);
             }
             const QByteArray packet = buildFlexDataPacket(VitaPacketType::IfDataWithStream,
                                                           FakeFlex::kIqStream, FlexClass::DaxIq192k,

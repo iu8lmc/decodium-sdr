@@ -9,6 +9,7 @@
 
 #include <QtEndian>
 
+#include <cmath>
 #include <cstring>
 
 namespace dsdr::hal::flex {
@@ -128,8 +129,27 @@ std::size_t decodeIq(const VitaPacket& packet, float* out)
 
     const uint8_t* p = packet.payload;
 
-    // Tutto viaggia in ordine di rete: leggere com'è in memoria funzionerebbe
-    // solo su una macchina big endian, e le nostre non lo sono.
+    // Il DAX IQ (classi 0x02E3–0x02E6) è l'eccezione del protocollo: i float
+    // viaggiano **little-endian** e in scala ±32768, non in ordine di rete e
+    // non in ±1. Lo dicono FlexLib (VitaIFDataPacket: le classi «wide» si
+    // copiano senza scambio e si moltiplicano per 1/32768, mentre l'audio
+    // 0x03E3 si scambia) e AetherSDR (DaxIqModel: payload_endian=little).
+    // Letti big-endian diventano numeri denormalizzati, cioè zero: spettro
+    // piatto e nessun audio, senza un errore da nessuna parte.
+    if (isDaxIqClass(packet.classId.packetClass)) {
+        constexpr float kScale = 1.0f / 32768.0f;
+        for (int i = 0; i < values; ++i) {
+            const quint32 bits = qFromLittleEndian<quint32>(p + i * 4);
+            float value = 0.0f;
+            std::memcpy(&value, &bits, sizeof(value));
+            // Un NaN o un infinito avvelenerebbe tutta la catena DSP a valle.
+            out[i] = std::isfinite(value) ? value * kScale : 0.0f;
+        }
+        return static_cast<std::size_t>(values / 2);
+    }
+
+    // Tutto il resto viaggia in ordine di rete: leggere com'è in memoria
+    // funzionerebbe solo su una macchina big endian, e le nostre non lo sono.
     if (packet.isFloat()) {
         for (int i = 0; i < values; ++i) {
             const quint32 bits = qFromBigEndian<quint32>(p + i * 4);

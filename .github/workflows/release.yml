@@ -623,4 +623,4 @@ jobs:
           draft: true
           name: ${{ github.ref_name }} «${{ env.DSDR_NAME }}»
           files: artifacts/*
-          body_path: docs/GITHUB_RELEASE_BODY_1.2.9.md
+          body_path: docs/GITHUB_RELEASE_BODY_1.2.10.md
