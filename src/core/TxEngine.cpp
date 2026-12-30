@@ -145,9 +145,16 @@ void TxEngine::attach(dsp::SpscRing<float> *txRing, double deviceRate, Domain do
 void TxEngine::detach()
 {
     m_transmitting.store(false, std::memory_order_release);
+    m_digital.reset();
     m_txRing = nullptr;
     m_deviceRate = 0.0;
     m_chainReady = false;
+}
+
+void TxEngine::setDigitalSource(std::shared_ptr<dsp::SpscRing<float>> source)
+{
+    m_digital = std::move(source);
+    m_micRing = nullptr;
 }
 
 void TxEngine::setMicSource(dsp::SpscRing<float> *micRing, double micRate)
@@ -250,6 +257,8 @@ void TxEngine::setOffsetHz(double hz)
 
 void TxEngine::setTransmitting(bool transmitting)
 {
+    if (!transmitting)
+        m_digital.reset();
     if (transmitting == m_transmitting.load(std::memory_order_acquire))
         return;
 
@@ -603,7 +612,18 @@ void TxEngine::produce(std::size_t audioFrames)
     const bool cw = m_settings.mode == DemodMode::Cw || m_settings.mode == DemodMode::Cwr;
     const auto test = static_cast<TestSignal>(m_testSignal.load(std::memory_order_acquire));
 
-    if (test != TestSignal::None) {
+    if (m_digital) {
+        // Digital modes require a linear path, independent of voice DSP and tune.
+        const auto got = m_digital->read(m_audio.data(), audioFrames);
+        std::fill_n(m_audio.data() + got, audioFrames - got, 0.0f);
+        m_starved.fetch_add(audioFrames - got, std::memory_order_relaxed);
+        std::copy_n(m_audio.data(), audioFrames, m_dry.data());
+        float peak = 0;
+        for (std::size_t i = 0; i < got; ++i)
+            peak = std::max(peak, std::abs(m_audio[i]));
+        m_micPeak.store(peak, std::memory_order_relaxed);
+        m_compressionDb.store(0, std::memory_order_relaxed);
+    } else if (test != TestSignal::None) {
         if (cw) {
             // In CW accordare vuol dire tenere giù il tasto: l'inviluppo resta
             // a uno e la portante è piena. Un tono ci farebbe uscire una

@@ -35,6 +35,7 @@ private slots:
     void priorityScannerDistinguishesDemoSignalFromNoise();
     void priorityScannerStopsForManualTuningAndRemoval();
     void rigctlTunesAndChangesMode();
+    void tciTunesAndStreamsAudio();
     void changingChannelModeKeepsAudioAlive();
     void disconnectStopsEverything();
     void movingTheCentreKeepsChannelFrequencies();
@@ -166,9 +167,86 @@ void TestSessionDemo::switchingBackendCancelsStaleDiscovery()
     }, 3000), "la discovery non riparte dopo il cambio backend");
 }
 
+// Il server TCI attaccato a una sessione vera: che il comando arrivi fino al
+// ricevitore, e che l'audio che esce sia quello del DSP e non un ring vuoto.
+// Il protocollo in sé è provato in tst_tci_server; qui si prova il raccordo.
+void TestSessionDemo::tciTunesAndStreamsAudio()
+{
+    SessionManager session;
+    QVERIFY(connectSession(session));
+    // Una porta sua: quelle predefinite possono essere di un DECODIUM SDR
+    // aperto sulla stessa macchina.
+    QVERIFY(session.startTci(50917));
+    QVERIFY(session.tciRunning());
+    QCOMPARE(session.tciPorts().value(0).toInt(), 50917);
+
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, 50917);
+    QVERIFY2(socket.waitForConnected(1000), "server TCI non raggiungibile");
+    socket.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+                 "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                 "Sec-WebSocket-Version: 13\r\n\r\n");
+
+    // I comandi sono frame di testo corti e non mascherati: nel flusso
+    // grezzo si leggono così come sono.
+    QByteArray received;
+    const auto has = [&](const char *text) {
+        received.append(socket.readAll());
+        return received.contains(text);
+    };
+    const auto send = [&](const QByteArray &text) {
+        QByteArray frame;
+        frame.append(char(0x81));
+        frame.append(char(0x80 | text.size()));
+        frame.append(QByteArray(4, '\0'));   // maschera nulla: il testo resta com'è
+        frame.append(text);
+        socket.write(frame);
+    };
+
+    QVERIFY2(waitFor([&] { return has("ready;"); }, 2000), "il saluto TCI non è arrivato");
+    QVERIFY(received.contains("HTTP/1.1 101"));
+    QVERIFY(received.contains("vfo:0,0,7100000;"));
+    QVERIFY(received.contains("start;"));
+    QCOMPARE(session.tciClients(), 1);
+
+    send("vfo:0,0,7105000;");
+    QVERIFY2(waitFor([&] { return has("vfo:0,0,7105000;"); }, 2000),
+             "il TCI non ha confermato la sintonia");
+    QCOMPARE(session.channels()->at(0)->frequencyHz, qint64(7'105'000));
+
+    send("modulation:0,lsb;");
+    QVERIFY2(waitFor([&] { return has("modulation:0,LSB;"); }, 2000),
+             "il TCI non ha confermato il modo");
+    QCOMPARE(session.channels()->at(0)->settings.mode, DemodMode::Lsb);
+
+    // Un cambio fatto dal programma arriva al client senza che lo chieda.
+    session.setChannelFrequency(0, 7'110'000);
+    QVERIFY2(waitFor([&] { return has("vfo:0,0,7110000;"); }, 2000),
+             "il cambio di frequenza non è stato annunciato");
+
+    // Mezzo secondo di audio stereo in virgola mobile sono 192 kB: se
+    // arrivano, il tap del DSP è davvero collegato.
+    send("audio_start:0;");
+    QVERIFY(waitFor([&] { return has("audio_start:0;"); }, 2000));
+    const qsizetype before = received.size();
+    QVERIFY2(waitFor([&] { has(""); return received.size() - before > 192'000; }, 5000),
+             "l'audio del DSP non arriva al client TCI");
+
+    session.stopTci();
+    QVERIFY(!session.tciRunning());
+}
+
 void TestSessionDemo::rigctlTunesAndChangesMode()
 {
     SessionManager session;
+    // The operator's SDR may already own the default rigctl port.
+    if (!session.rigctlRunning()) {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const auto port = probe.serverPort();
+        probe.close();
+        QVERIFY(session.startRigctl(port));
+    }
     QVERIFY(connectSession(session));
     QVERIFY(session.rigctlRunning());
     QVERIFY(session.rigctlPort() > 0);

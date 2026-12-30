@@ -47,6 +47,7 @@ quattro canali coerenti — con un'unica interfaccia e un'unica esperienza.
 | Band-stack persistente e memorie di frequenza | ✅ |
 | Scanner di banda con soglia S-meter e risultati richiamabili | ✅ |
 | Server rigctl/Hamlib locale (`127.0.0.1:4532`) con sintonia, modi, AF e PTT capability-aware | ✅ |
+| Server TCI locale (50001, 40001, 50002) per Decodium 4 e logger — [docs/tci-server.md](docs/tci-server.md) | Controllo e audio RX/TX a 48 kHz sulle radio compatibili |
 | i18n: pipeline a 14 lingue, italiano e inglese completi | ✅ |
 | Pannelli per i controlli specifici di ogni radio | ✅ |
 | Pacchetti AppImage, DMG e ZIP portable | ✅ |

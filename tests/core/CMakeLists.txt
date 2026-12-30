@@ -23,3 +23,9 @@ dsdr_add_test(tst_rotor
 dsdr_add_test(tst_band_conditions
     SOURCES tst_band_conditions.cpp
     LIBRARIES dsdr::core)
+
+# Il server TCI. Un client che non riceve l'eco di un comando non da' errore:
+# resta ad aspettare, e chi lo usa vede una radio che «non comunica».
+dsdr_add_test(tst_tci_server
+    SOURCES tst_tci_server.cpp
+    LIBRARIES dsdr::core Qt6::Network)

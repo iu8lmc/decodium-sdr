@@ -69,6 +69,13 @@ add_library(dsdr_core STATIC
     TxProfiles.cpp
     Greyline.h
     Greyline.cpp
+    TciProtocol.h
+    TciProtocol.cpp
+    TciWebSocket.h
+    TciWebSocket.cpp
+    TciServer.h
+    TciServer.cpp
+    AudioMixTap.h
     RotorController.h
     RotorController.cpp
     BandConditions.h

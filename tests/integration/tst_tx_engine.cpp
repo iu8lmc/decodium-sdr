@@ -63,6 +63,30 @@ class TestTxEngine : public QObject
     Q_OBJECT
 
 private slots:
+    void digitalSourceIsLinearAndFallsSilent()
+    {
+        dsp::SpscRing<float> output(65536);
+        auto input = std::make_shared<dsp::SpscRing<float>>(4096);
+        TxEngine engine;
+        engine.attach(&output, 48000.0, TxEngine::Domain::Audio);
+        engine.start();
+        dsp::TxSettings settings;
+        settings.mode = DemodMode::Usb;
+        engine.setSettings(settings);
+        engine.setDrive(0.5);
+        engine.setDigitalSource(input);
+        const float samples[] = {0.25f, -0.5f, 0.75f};
+        input->write(samples, 3);
+        engine.setTransmitting(true);
+        spin(80);
+        engine.setTransmitting(false);
+        float out[4];
+        QCOMPARE(output.read(out, 4), std::size_t(4));
+        for (int i = 0; i < 3; ++i)
+            QCOMPARE(out[i], samples[i] * 0.5f);
+        QCOMPARE(out[3], 0.0f);
+    }
+
     void nothingLeavesWithThePttUp();
     void theCarrierLandsWhereItWasAsked();
     void theRateIsTheDeviceRate();
