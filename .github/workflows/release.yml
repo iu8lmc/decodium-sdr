@@ -176,7 +176,7 @@ jobs:
             echo "  scaricato: $GOT"
             exit 1
           fi
-          unzip -q "$ARCHIVE" -d third_party
+          python -m zipfile -e "$ARCHIVE" third_party
           HAMLIB_BIN="$PWD/third_party/hamlib-w64-${HAMLIB_VERSION}/bin"
           test -x "$HAMLIB_BIN/rigctld.exe"
           echo "$HAMLIB_BIN" >> "$GITHUB_PATH"
@@ -623,4 +623,4 @@ jobs:
           draft: true
           name: ${{ github.ref_name }} «${{ env.DSDR_NAME }}»
           files: artifacts/*
-          body_path: docs/GITHUB_RELEASE_BODY_1.2.10.md
+          body_path: docs/GITHUB_RELEASE_BODY_1.2.11.md

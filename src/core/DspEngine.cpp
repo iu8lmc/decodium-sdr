@@ -1384,6 +1384,8 @@ void DspEngine::processAvailable()
                 m_networkAudioSink.load(std::memory_order_acquire)) {
             network->feed(m_mix.data(), audioFrames);
         }
+        if (AudioMixTap *tap = m_audioMixTap.load(std::memory_order_acquire))
+            tap->feedMix(m_mix.data(), audioFrames);
         if (m_audioRing->space() < audioSamples)
             m_audioRing->discard(audioSamples - m_audioRing->space());
         m_audioRing->write(m_mix.data(), audioSamples);

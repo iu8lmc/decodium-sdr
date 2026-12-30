@@ -159,6 +159,7 @@ SessionManager::SessionManager(QObject *parent, std::unique_ptr<AisReceiver> inj
     , m_scheduler(this)
     , m_iqModules(this)
     , m_rigctlServer(this)
+    , m_tciServer(static_cast<TciRadio *>(this))
 {
     hal::registerBuiltinBackends();
     qRegisterMetaType<dsp::ChannelSettings>("dsdr::dsp::ChannelSettings");
@@ -756,6 +757,11 @@ SessionManager::SessionManager(QObject *parent, std::unique_ptr<AisReceiver> inj
     if (!ids.isEmpty())
         selectBackend(ids.first());
     startRigctl();
+
+    connect(&m_tciServer, &TciServer::changed, this, &SessionManager::tciChanged);
+    if (m_engine)
+        m_engine->setAudioMixTap(&m_tciServer);
+    startTci();
 }
 
 void SessionManager::requestShutdown()
@@ -795,6 +801,7 @@ void SessionManager::requestShutdown()
     if (m_aisShutdown) m_aisShutdown->request();
     stopScan();
     stopRigctl();
+    stopTci();
     if (m_engine) m_engine->clearSource();
     m_shutdownDspFenced = !m_engine;
     m_shutdownTxFenced = !m_tx;
@@ -967,6 +974,9 @@ SessionManager::~SessionManager()
 
     stopScan();
     stopRigctl();
+    stopTci();
+    if (m_engine)
+        m_engine->setAudioMixTap(nullptr);
     disconnectDevice();
     teardownBackend();
 
@@ -2353,6 +2363,160 @@ void SessionManager::stopRigctl()
     qunsetenv("DSDR_RIGCTL_SERVER_PORT");
     qCInfo(dsdrCore) << "rigctl: server arrestato";
     emit rigctlChanged();
+}
+
+// ── Server TCI ──────────────────────────────────────────────────────────
+
+bool SessionManager::startTci(int port)
+{
+    // DSDR_TCI_PORT: `off` (o 0) per non aprirlo, oppure una o più porte
+    // separate da virgola. DSDR_TCI_HOST: `any` per ascoltare su tutta la
+    // rete invece che solo su questa macchina — una scelta da fare sapendolo,
+    // perché chi si collega può passare in trasmissione.
+    QList<quint16> ports;
+    if (port > 0 && port <= 65535) {
+        ports.append(static_cast<quint16>(port));
+    } else {
+        const QString configured = qEnvironmentVariable("DSDR_TCI_PORT").trimmed();
+        if (configured.compare(QLatin1String("off"), Qt::CaseInsensitive) == 0
+            || configured == QLatin1String("0")) {
+            qCInfo(dsdrCore) << "TCI: server disattivato da DSDR_TCI_PORT";
+            return false;
+        }
+        for (const QString &piece : configured.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            bool ok = false;
+            const int value = piece.trimmed().toInt(&ok);
+            if (ok && value > 0 && value <= 65535)
+                ports.append(static_cast<quint16>(value));
+        }
+    }
+
+    QHostAddress address(QHostAddress::LocalHost);
+    const QString host = qEnvironmentVariable("DSDR_TCI_HOST").trimmed();
+    if (host.compare(QLatin1String("any"), Qt::CaseInsensitive) == 0) {
+        address = QHostAddress(QHostAddress::Any);
+    } else if (!host.isEmpty()) {
+        const QHostAddress parsed(host);
+        if (!parsed.isNull())
+            address = parsed;
+    }
+    if (ports.isEmpty()) {
+        ports = {50001, 40001};
+        // Decodium RX1 can use 50002 locally while a LAN audio stream uses
+        // the same port on a different interface. Never add it on the LAN.
+        if (address.isLoopback())
+            ports.append(50002);
+    }
+    return m_tciServer.start(address, ports);
+}
+
+void SessionManager::stopTci()
+{
+    m_tciServer.stop();
+}
+
+QVariantList SessionManager::tciPorts() const
+{
+    QVariantList out;
+    for (const int port : m_tciServer.ports())
+        out.append(port);
+    return out;
+}
+
+TciRadio::State SessionManager::tciState() const
+{
+    TciRadio::State s;
+    const ChannelEntry *entry = m_channels.at(m_channels.currentIndex());
+    s.running = m_connected && m_backend != nullptr;
+    s.canTransmit = m_backend != nullptr && m_capabilities.canTransmit();
+    s.transmitting = m_transmitting;
+    s.ddsHz = m_centerFrequency;
+    s.vfoHz = entry ? entry->frequencyHz : m_centerFrequency;
+    if (entry) {
+        s.mode = entry->settings.mode;
+        s.filterLowHz = entry->settings.filterLowHz;
+        s.filterHighHz = entry->settings.filterHighHz;
+        s.signalDb = static_cast<double>(entry->signalDb);
+    }
+    s.minHz = m_capabilities.minFrequency();
+    s.maxHz = m_capabilities.maxFrequency();
+    s.sampleRate = m_sampleRate;
+    s.drivePercent = static_cast<int>(std::lround(m_txDrive * 100.0));
+    return s;
+}
+
+void SessionManager::tciSetVfo(qint64 hz)
+{
+    const int row = m_channels.currentIndex();
+    if (row >= 0)
+        setChannelFrequency(row, hz);
+    else
+        setCenterFrequency(hz);
+}
+
+void SessionManager::tciSetDds(qint64 hz)
+{
+    setCenterFrequency(hz);
+}
+
+void SessionManager::tciSetMode(DemodMode mode)
+{
+    const int row = m_channels.currentIndex();
+    if (row >= 0)
+        setChannelMode(row, static_cast<int>(mode));
+}
+
+void SessionManager::tciSetFilter(int lowHz, int highHz)
+{
+    const int row = m_channels.currentIndex();
+    if (row >= 0)
+        setChannelFilter(row, lowHz, highHz);
+}
+
+bool SessionManager::tciStartAudio(TciRadio::TxBuffer ring)
+{
+    const auto state = tciState();
+    if (!state.running || !state.canTransmit || state.transmitting || m_tuning
+        || m_shutdownPending || !m_backend->txStream() || m_backend->ptt()
+        || !m_txThread->isRunning() || m_tx->isTransmitting()
+        || state.mode == DemodMode::Cw || state.mode == DemodMode::Cwr)
+        return false;
+    if (m_priorityScan)
+        stopScan();
+    pushTxConfig();
+    bool ready = false;
+    // Confirm the source and modulation chain before requesting hardware PTT.
+    QMetaObject::invokeMethod(m_tx, [this, ring, &ready] {
+        m_tx->setDigitalSource(ring);
+        m_tx->setTransmitting(true);
+        ready = m_tx->isTransmitting();
+        if (!ready)
+            m_tx->setDigitalSource(nullptr);
+    }, Qt::BlockingQueuedConnection);
+    if (!ready)
+        return false;
+    m_backend->setPtt(true);
+    emit txChanged();
+    return true;
+}
+
+bool SessionManager::tciSetPtt(bool transmit)
+{
+    if (transmit && (!m_backend || !m_capabilities.canTransmit())) {
+        qCWarning(dsdrCore) << "TCI: PTT richiesto ma il backend è solo RX";
+        setStatus(tr("Questo device è solo in ricezione."));
+        return false;
+    }
+    if (!m_backend)
+        return true;
+    setPtt(transmit);
+    qCInfo(dsdrCore) << "TCI: PTT" << (transmit ? "ON" : "OFF");
+    return true;
+}
+
+void SessionManager::tciSetDrive(int percent)
+{
+    setTxDrive(std::clamp(percent, 0, 100) / 100.0);
 }
 
 void SessionManager::handleRigctlLine(QTcpSocket *socket, const QByteArray &line)

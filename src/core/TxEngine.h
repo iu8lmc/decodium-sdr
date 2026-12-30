@@ -16,6 +16,7 @@
 // scelta giusta: allungare la trasmissione per aspettarlo sposterebbe tutto il
 // resto, e in CW vorrebbe dire allungare i punti.
 #pragma once
+#include <memory>
 
 #include "common/Types.h"
 #include "core/SpectrumFeed.h"
@@ -166,6 +167,7 @@ public slots:
 
     /// Aggancia il microfono. Può arrivare dopo: senza, si trasmette silenzio
     /// (e in CW la portante, che non ha bisogno del microfono).
+    void setDigitalSource(std::shared_ptr<dsp::SpscRing<float>> source);
     void setMicSource(dsdr::dsp::SpscRing<float> *micRing, double micRate);
 
     void setSettings(const dsdr::dsp::TxSettings &settings);
@@ -333,6 +335,7 @@ private:
     std::vector<float> m_playbackStereo;
 
     dsp::SpscRing<float> *m_txRing = nullptr;
+    std::shared_ptr<dsp::SpscRing<float>> m_digital;
     dsp::SpscRing<float> *m_micRing = nullptr;
 
     QTimer *m_timer = nullptr;

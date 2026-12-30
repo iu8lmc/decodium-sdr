@@ -21,6 +21,7 @@
 #include "core/NavtexReceiver.h"
 #include "audio/NetworkAudioSink.h"
 #include "core/IqModuleApi.h"
+#include "core/AudioMixTap.h"
 #include "core/RawIqTap.h"
 #include "core/SpectrumFeed.h"
 #include "dsp/ChannelProcessor.h"
@@ -214,6 +215,13 @@ public:
     /// ascolta sugli altoparlanti.
     void setNetworkAudioSink(audio::NetworkAudioSink *sink);
 
+    /// Una seconda copia dello stesso mix, per chi lo porta fuori con un
+    /// protocollo suo (il server TCI). Stesso contratto: non blocca il DSP.
+    void setAudioMixTap(AudioMixTap *tap) noexcept
+    {
+        m_audioMixTap.store(tap, std::memory_order_release);
+    }
+
     /// Carica un modulo IQ C ABI. La chiamata va eseguita nel thread DSP;
     /// SessionManager la invoca con una BlockingQueuedConnection dal thread UI.
     Q_INVOKABLE bool loadIqModule(const QString &path);
@@ -347,6 +355,7 @@ private:
     std::atomic<IqRecorder *> m_recorder{nullptr};
     std::atomic<IqRecorder *> m_audioRecorder{nullptr};
     std::atomic<audio::NetworkAudioSink *> m_networkAudioSink{nullptr};
+    std::atomic<AudioMixTap *> m_audioMixTap{nullptr};
 
     // Macchina del tempo. Il buffer appartiene al thread DSP; queste tre
     // atomiche sono la sola superficie che la UI tocca.

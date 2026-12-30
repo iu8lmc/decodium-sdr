@@ -11,6 +11,7 @@
 #include "audio/AudioGraph.h"
 #include "audio/AudioRouter.h"
 #include "audio/NetworkAudioSink.h"
+#include "core/TciServer.h"
 #include "core/CapabilitiesInfo.h"
 #include "core/ChannelModel.h"
 #include "core/DeviceListModel.h"
@@ -78,7 +79,7 @@ class TxEngine;
 class TxProfiles;
 class BandConditions;
 
-class SessionManager : public QObject
+class SessionManager : public QObject, public TciRadio
 {
     Q_OBJECT
     Q_PROPERTY(QStringList iqModuleNames READ iqModuleNames NOTIFY iqModuleNamesChanged)
@@ -255,6 +256,11 @@ class SessionManager : public QObject
     Q_PROPERTY(bool scoutingNetwork READ scoutingNetwork NOTIFY networkRadiosChanged)
     Q_PROPERTY(bool rigctlRunning READ rigctlRunning NOTIFY rigctlChanged)
     Q_PROPERTY(int rigctlPort READ rigctlPort NOTIFY rigctlChanged)
+    // Il server TCI: la porta a cui si collegano logger e programmi dei
+    // modi digitali, come farebbero con ExpertSDR.
+    Q_PROPERTY(bool tciRunning READ tciRunning NOTIFY tciChanged)
+    Q_PROPERTY(QVariantList tciPorts READ tciPorts NOTIFY tciChanged)
+    Q_PROPERTY(int tciClients READ tciClients NOTIFY tciChanged)
 
     Q_PROPERTY(qint64 centerFrequency READ centerFrequency WRITE setCenterFrequency
                    NOTIFY centerFrequencyChanged)
@@ -605,6 +611,20 @@ public:
     Q_INVOKABLE qint64 currentChannelFrequency() const;
     bool rigctlRunning() const { return m_rigctlServer.isListening(); }
     int rigctlPort() const { return m_rigctlServer.serverPort(); }
+    bool tciRunning() const { return m_tciServer.isRunning(); }
+    QVariantList tciPorts() const;
+    int tciClients() const { return m_tciServer.clientCount(); }
+    TciServer *tciServer() { return &m_tciServer; }
+
+    // TciRadio: quello che il server TCI chiede alla sessione.
+    TciRadio::State tciState() const override;
+    void tciSetVfo(qint64 hz) override;
+    void tciSetDds(qint64 hz) override;
+    void tciSetMode(DemodMode mode) override;
+    void tciSetFilter(int lowHz, int highHz) override;
+    bool tciStartAudio(TciRadio::TxBuffer ring) override;
+    bool tciSetPtt(bool transmit) override;
+    void tciSetDrive(int percent) override;
 
     qint64 centerFrequency() const { return m_centerFrequency; }
     void setCenterFrequency(qint64 hz);
@@ -647,6 +667,10 @@ public:
                                        double thresholdDb = -75.0);
     Q_INVOKABLE bool startRigctl(int port = 4532);
     Q_INVOKABLE void stopRigctl();
+    /// Apre il server TCI. Porta zero: quelle predefinite (50001 e 40001),
+    /// o quelle di DSDR_TCI_PORT.
+    Q_INVOKABLE bool startTci(int port = 0);
+    Q_INVOKABLE void stopTci();
 
     double replayDelaySeconds() const { return m_replayDelay; }
     double replayHistorySeconds() const { return m_replayHistory; }
@@ -889,6 +913,7 @@ signals:
     void scanResultsChanged();
     void priorityScanStateChanged();
     void rigctlChanged();
+    void tciChanged();
     void transmittingChanged();
     void networkRadiosChanged();
     void txChanged();
@@ -1117,6 +1142,7 @@ private:
     double m_scanThresholdDb = -75.0;
     QVariantList m_scanResults;
     QTcpServer m_rigctlServer;
+    TciServer m_tciServer;
 };
 
 } // namespace dsdr::core

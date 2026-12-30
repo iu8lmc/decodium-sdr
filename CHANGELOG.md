@@ -4,6 +4,20 @@ Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/).
 
 ## [Non rilasciato]
 
+## [1.2.11] «Kotelnikov» — 2026-12-30
+
+### Aggiunto
+
+- **Server TCI.** DECODIUM SDR ora risponde in TCI su `ws://127.0.0.1:50001`
+  (e `:40001`), come farebbe ExpertSDR: un logger o DECODIUM 4 si collegano e
+  leggono e cambiano frequenza, modo e filtro, passano in trasmissione dove
+  la radio lo consente, e ricevono l'audio demodulato senza cavi virtuali.
+  Vale per qualunque radio aperta nel programma: prima la porta TCI non
+  esisteva affatto, ed è per questo che con un Colibri «non comunicava».
+  Audio TX a 48 kHz con TxChrono e rilascio del PTT in assenza di dati.
+  Restano da implementare il flusso IQ e lo split. Vedi
+  `docs/tci-server.md`.
+
 ## [1.2.10] «Jansky» — 2026-12-02
 
 > Dopo Ibuka viene la J. Karl **Jansky**, nel 1932, cercando l'origine di un
