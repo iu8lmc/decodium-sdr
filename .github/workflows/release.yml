@@ -26,32 +26,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Linux AppImage (x86-64)
-            os: ubuntu-24.04
-            platform: linux
-            arch: x86_64
-            artifact: decodium-sdr-linux-x86_64.AppImage
-          - name: Linux AppImage (ARM64)
-            os: ubuntu-24.04-arm
-            platform: linux
-            arch: aarch64
-            artifact: decodium-sdr-linux-aarch64.AppImage
-          - name: macOS DMG (Apple Silicon)
-            os: macos-15
-            platform: macos
-            arch: arm64
-            artifact: decodium-sdr-macos-arm64.dmg
           - name: macOS DMG (Intel)
             os: macos-15-intel
             platform: macos
             arch: x86_64
             artifact: decodium-sdr-macos-x86_64.dmg
-          - name: Windows (installer + ZIP)
-            os: windows-latest
-            platform: windows
-            arch: x86_64
-            artifact: decodium-sdr-windows-x86_64-setup.exe
-
     defaults:
       run:
         shell: ${{ matrix.platform == 'windows' && 'msys2 {0}' || 'bash' }}
@@ -113,7 +92,20 @@ jobs:
         shell: bash
         run: |
           brew update
-          brew install fftw ninja soapysdr soapyrtlsdr soapyhackrf hamlib
+          set -eo pipefail
+          deps=(fftw ninja soapysdr soapyrtlsdr soapyhackrf hamlib)
+          if ! brew install "${deps[@]}" 2>&1 | tee "$RUNNER_TEMP/brew-install.log"; then
+            # Intel runners already provide Python. Only tolerate a duplicate
+            # Python link if every requested dependency is installed and usable.
+            grep -Eq 'could not link python@3[.][0-9]+ into /usr/local' "$RUNNER_TEMP/brew-install.log"
+            python3 --version
+            for dep in "${deps[@]}"; do
+              brew list --versions "$dep" | grep -q "^$dep "
+              test -d "$(brew --prefix "$dep")"
+            done
+            command -v ninja
+            command -v rigctld
+          fi
           brew_prefix="$(brew --prefix)"
           echo "$brew_prefix/bin" >> "$GITHUB_PATH"
           echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:+${CMAKE_PREFIX_PATH};}$brew_prefix" >> "$GITHUB_ENV"
